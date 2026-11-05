@@ -101,6 +101,30 @@ def test_identical_noise_realisation_across_sigma(benchmark):
     )
 
 
+@pytest.mark.parametrize("benchmark", ["cstr", "cts"])
+def test_measurement_noise_never_reaches_the_plant_state(benchmark):
+    """Noise corrupts the returned measurement, not the plant trajectory.
+
+    Under the same inputs, the plant state of a noisy run must match a clean
+    run exactly while the observations differ. Noise written back into the
+    state would act as process noise instead.
+    """
+    module = _load_plant_module(benchmark)
+    action = np.full((_make_env(module, benchmark, module.RunConfig()).nu, 1), 0.5)
+
+    def roll(use_noise):
+        cfg = module.RunConfig(use_meas_noise=use_noise, noise_sigma_pct=5.0)
+        env = _make_env(module, benchmark, cfg)
+        env.reset(seed=0)
+        obs = [env.step(action)[0].ravel().copy() for _ in range(10)]
+        return np.array(obs), env.x.copy()
+
+    obs_clean, x_clean = roll(False)
+    obs_noisy, x_noisy = roll(True)
+    assert np.array_equal(x_clean, x_noisy)
+    assert not np.allclose(obs_clean, obs_noisy)
+
+
 def _load_plant_module(benchmark):
     pytest.importorskip("torch")
     example_dir = ROOT / (
@@ -194,6 +218,36 @@ def test_unknown_parameter_in_a_config_is_rejected():
     )
     with pytest.raises(ValueError, match="unknown parameter"):
         bconfig.expand(exp)
+
+
+def test_noise_sigma_on_the_physics_nmpc_is_rejected():
+    """The NMPC ignores noise_sigma_pct; a noisy sweep must not run it clean."""
+    exp = bconfig.Experiment(
+        id="bad", name="bad", benchmarks=["cstr"],
+        cases=[{"case": "c", "set": {"controller": "nmpc", "use_meas_noise": True},
+                "sweep": {"noise_sigma_pct": [0, 1]}}],
+    )
+    with pytest.raises(ValueError, match="noise_sigma_pct"):
+        bconfig.expand(exp)
+
+
+def test_true_iae_falls_back_only_for_noise_free_rows():
+    """Rows stored before ``iae_tracked_true`` existed take the measured IAE
+    exactly when no noise was injected, and stay NaN when it was."""
+    import pandas as pd
+
+    from bench import store as bstore
+
+    metrics = pd.DataFrame({
+        "benchmark": ["cstr", "cstr", "cstr"],
+        "use_meas_noise": [False, True, True],
+        "iae_tracked": [2.0, 4.0, 6.0],
+        "iae_tracked_true": [np.nan, np.nan, 3.0],
+    })
+    out = bstore.attach_normalized_iae(metrics, {"cstr": {"iae_tracked": 2.0}})
+    assert out["iae_norm_true"].iloc[0] == 1.0
+    assert np.isnan(out["iae_norm_true"].iloc[1])
+    assert out["iae_norm_true"].iloc[2] == 1.5
 
 
 def test_every_shipped_config_expands():

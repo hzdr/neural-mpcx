@@ -354,7 +354,8 @@ class NtiSystem(gym.Env[npt.NDArray[np.floating], float]):
         Returns
         -------
         observation : np.ndarray
-            New state [h1, h2], shape (nx, 1)
+            Measured state [h1, h2], shape (nx, 1). Carries Gaussian noise when
+            ``use_meas_noise`` is set; the plant state ``self.x`` does not.
         reward : float
             Always 0.0 (unused)
         terminated : bool
@@ -381,21 +382,25 @@ class NtiSystem(gym.Env[npt.NDArray[np.floating], float]):
         x_new[0] = np.clip(xp1, 0.0, self.x1_max)
         x_new[1] = np.clip(xp2 + self.k5 * xov1, 0.0, self.x2_max)
 
+        self.x = x_new
+        self._k += 1
+
+        # Noise corrupts the returned measurement only. The plant state stays
+        # clean, so the noise never feeds back into the tank dynamics.
+        y = self.x.copy()
         if self.use_meas_noise:
             # Always draw, then scale. Never branch on sigma == 0: the RNG must
             # advance identically across noise levels so that a given replicate
             # sees the *same* realisation at every sigma (common random numbers).
             noise = self.np_random.standard_normal((self.nx, 1)) * self.noise_sigma
-            x_new = x_new + noise
-        x_new[0] = np.clip(x_new[0], 0.0, self.x1_max)
-        x_new[1] = np.clip(x_new[1], 0.0, self.x2_max)
-        self.x = x_new
-        self._k += 1
+            y = y + noise
+            y[0] = np.clip(y[0], 0.0, self.x1_max)
+            y[1] = np.clip(y[1], 0.0, self.x2_max)
         reward = 0.0
         terminated = False
         truncated = False
         info = {}
-        return self.x.copy(), reward, terminated, truncated, info
+        return y, reward, terminated, truncated, info
 
 
 class NeuralMpc(Mpc[cs.MX]):
@@ -712,6 +717,7 @@ def simulate(cfg: "Optional[RunConfig]" = None, progress: bool = False) -> dict:
     state, _ = env.reset(seed=mk_seed(rng), options=None)
 
     X, U, SP, X_pred = [state], [], [], []
+    X_true = [env.x.copy()]  # noise-free plant state, for the true-output IAE
     state_context = np.tile(state.T, (mpc.n_context, 1))
     action_context = np.zeros((mpc.n_context, NtiSystem.nu))
 
@@ -784,6 +790,7 @@ def simulate(cfg: "Optional[RunConfig]" = None, progress: bool = False) -> dict:
                 X_pred.append(np.asarray([np.nan]).reshape(1, 1))
 
             X.append(obs)
+            X_true.append(env.x.copy())
             U.append(u_opt)
             SP.append(sp)
             timestep += 1
@@ -798,6 +805,7 @@ def simulate(cfg: "Optional[RunConfig]" = None, progress: bool = False) -> dict:
     solve_ok_arr = np.asarray(solve_ok, dtype=bool)
     out = {
         "X": np.squeeze(np.array(X)),
+        "X_true": np.squeeze(np.array(X_true)),
         "X_pred": np.squeeze(np.array(X_pred)),
         "U": np.squeeze(np.array(U)),
         "SP": np.squeeze(np.array(SP)),

@@ -473,6 +473,12 @@ def expand(exp: Experiment) -> List[List[Dict[str, Any]]]:
                     spec["n_context"] = 1
                     spec["hidden_size"] = -1
                     spec["model_name"] = None
+                    if float(spec.get("noise_sigma_pct") or 0.0) > 0.0:
+                        raise ValueError(
+                            f"{exp.id}.{case_name}: noise_sigma_pct has no "
+                            f"effect on the physics NMPC, which measures only "
+                            f"T_R and T_K; set temp_noise_std instead"
+                        )
                 specs.append(finalize_spec(spec))
 
     # De-duplicate: two cases can define the same run, such as a mismatch case

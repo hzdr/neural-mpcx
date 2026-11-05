@@ -371,13 +371,20 @@ def attach_normalized_iae(
     metrics: pd.DataFrame, normalizers: Dict[str, Dict[str, float]] | None = None,
     root: Path | None = None,
 ) -> pd.DataFrame:
-    """Add an ``iae_norm`` column: IAE divided by the benchmark's nominal run."""
+    """Add ``iae_norm`` and ``iae_norm_true``: the measured and true-output IAE
+    divided by the benchmark's nominal run.
+    """
     normalizers = normalizers or load_normalizers(root)
     denom = metrics["benchmark"].map(
         lambda b: normalizers.get(b, {}).get("iae_tracked", np.nan)
     )
     out = metrics.copy()
     out["iae_norm"] = out["iae_tracked"] / denom
+    true_iae = out.get("iae_tracked_true", pd.Series(np.nan, index=out.index))
+    noisy = out.get("use_meas_noise", pd.Series(False, index=out.index))
+    noise_free = ~noisy.fillna(False).astype(bool)
+    true_iae = true_iae.where(true_iae.notna() | ~noise_free, out["iae_tracked"])
+    out["iae_norm_true"] = true_iae / denom
     return out
 
 

@@ -181,6 +181,15 @@ def exp1_noise(metrics: pd.DataFrame, outdir: Path) -> List[Path]:
             stats = _metrics.median_iqr(group["iae_norm"].to_numpy())
             finite = group["iae_norm"].to_numpy(float)
             finite = finite[np.isfinite(finite)]
+            # All-NaN means the runs predate the true-output IAE, not that
+            # they failed, so the cell says so instead of ranking them worst.
+            true_iae = group.get("iae_norm_true",
+                                 pd.Series(np.nan, index=group.index))
+            if true_iae.notna().any():
+                t = _metrics.median_iqr(true_iae.to_numpy())
+                true_cell = f"{t['median']:.3g} [{t['q1']:.3g}, {t['q3']:.3g}]"
+            else:
+                true_cell = "n/a"
             rows.append({
                 "benchmark": _config.BENCHMARKS[bench_key].label,
                 "sigma [%]": float(sigma),
@@ -189,6 +198,7 @@ def exp1_noise(metrics: pd.DataFrame, outdir: Path) -> List[Path]:
                 "IAE_norm [IQR]": (f"{stats['median']:.3g} [{stats['q1']:.3g}, "
                                    f"{stats['q3']:.3g}]"),
                 "IAE_norm worst": float(finite.max()) if finite.size else np.nan,
+                "IAE_norm_true [IQR]": true_cell,
                 "TV(u) rel.": float(group["tv_norm"].median()) / anchor,
                 "violation rate": float(np.nanmean(group["violation_rate"])),
                 "worst violation": float(np.nanmax(group["worst_violation"])),
@@ -206,7 +216,10 @@ def exp1_noise(metrics: pd.DataFrame, outdir: Path) -> List[Path]:
             f"Measurement-noise robustness. Sigma is a percentage of each "
             f"measured variable's operating range, so one axis serves both "
             f"benchmarks; every level holds 20 seeded replicates under common "
-            f"random numbers. TV(u) is each actuator's travel in fractions of "
+            f"random numbers. IAE_norm scores the measured output, sensor "
+            f"noise included; IAE_norm_true scores the noise-free plant output, "
+            f"so their gap is the cost the sensor alone adds. TV(u) is each "
+            f"actuator's travel in fractions of "
             f"its own span, summed over the run, divided by the noise-free run "
             f"of the same benchmark. That sum is dimensionless so it is  "
             f"comparable to no single channel; on its own "
@@ -500,7 +513,7 @@ def exp4_realtime(metrics: pd.DataFrame, outdir: Path) -> List[Path]:
             "RTF_P99": r["rtf_p99"],
             "RTF_WCET": r["rtf_wcet"],
             "real-time": "yes" if r["rtf_wcet"] < 1.0 else "no",
-            "IAE_norm": r["iae_norm"],
+            "IAE_norm": r["iae_norm_true"],
             "failed solves": int(r["n_failed_solves"]),
         })
     return _write(

@@ -114,6 +114,15 @@ def _tracked_physical(bench: _config.Benchmark, x_phys: np.ndarray) -> np.ndarra
     return x_phys[1:, bench.track_index]
 
 
+def _true_physical(bench: _config.Benchmark, raw: Dict[str, Any]) -> np.ndarray:
+    """Noise-free plant states in physical units.
+
+    ``X`` holds what the sensors returned; ``X_true`` the plant state behind it.
+    Without measurement noise the two are identical.
+    """
+    return bench.to_physical_states(np.atleast_2d(raw["X_true"]))
+
+
 def _prediction_physical(
     bench: _config.Benchmark, x_pred_raw: Any, n_steps: int
 ) -> np.ndarray:
@@ -166,6 +175,7 @@ def summarize(
 
     n_steps = int(np.asarray(raw["exec_ms"]).size)
     tracked = _tracked_physical(bench, x_phys)
+    tracked_true = _tracked_physical(bench, _true_physical(bench, raw))
     sp_series = _metrics.expand_setpoint_series(
         bench.setpoint_values, bench.setpoint_timestamps, n_steps
     )
@@ -179,6 +189,11 @@ def summarize(
     tracked_key = bench.state_keys[bench.track_index]
     row[f"iae_{tracked_key}"] = _metrics.iae(tracked, sp_series, bench.sample_time_s)
     row["iae_tracked"] = row[f"iae_{tracked_key}"]
+    # Scores the
+    # noise-free plant output, isolating the tracking error.
+    row["iae_tracked_true"] = _metrics.iae(
+        tracked_true, sp_series, bench.sample_time_s
+    )
 
     # --- prediction quality -------------------------------------------------
     pred_phys = _prediction_physical(bench, raw["X_pred"], n_steps)
@@ -234,6 +249,7 @@ def summarize(
 
     if nominal_iae:
         row["iae_norm"] = row["iae_tracked"] / nominal_iae
+        row["iae_norm_true"] = row["iae_tracked_true"] / nominal_iae
 
     return row
 
@@ -242,8 +258,8 @@ def timeseries_frame(spec: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, np.
     """Tidy per-step columns for one run, in physical units.
 
     Holds the columns committed for every run in the study: states, prediction,
-    input, setpoint, solve time and the per-step solve status. The trajectory
-    figures need nothing more.
+    input, setpoint, solve time, the per-step solve status and the noise-free
+    tracked output. The trajectory figures need nothing more.
     """
     bench = _config.BENCHMARKS[spec["benchmark"]]
     x_phys = bench.to_physical_states(np.atleast_2d(raw["X"]))
@@ -259,13 +275,17 @@ def timeseries_frame(spec: Dict[str, Any], raw: Dict[str, Any]) -> Dict[str, np.
     for i, key in enumerate(bench.action_keys):
         cols[key] = u_phys[:n_steps, i].astype(np.float32)
 
+    tracked_key = bench.state_keys[bench.track_index]
     pred_phys = _prediction_physical(bench, raw["X_pred"], n_steps)
     if pred_phys.shape[1] == len(bench.state_keys):
         for i, key in enumerate(bench.state_keys):
             cols[f"{key}_pred"] = pred_phys[:, i].astype(np.float32)
     else:
-        tracked_key = bench.state_keys[bench.track_index]
         cols[f"{tracked_key}_pred"] = pred_phys[:, 0].astype(np.float32)
+
+    cols[f"{tracked_key}_true"] = _tracked_physical(
+        bench, _true_physical(bench, raw)
+    )[:n_steps].astype(np.float32)
 
     cols["sp"] = _metrics.expand_setpoint_series(
         bench.setpoint_values, bench.setpoint_timestamps, n_steps

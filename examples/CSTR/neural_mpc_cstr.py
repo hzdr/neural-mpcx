@@ -906,6 +906,8 @@ def simulate(cfg: "Optional[RunConfig]" = None, progress: bool = False) -> dict:
     state, _ = env.reset(seed=mk_seed(rng), options=None)
 
     X, U, SP, X_pred = [state], [], [], []
+    # Noise-free plant state, normalized like X, for the true-output IAE.
+    X_true = [env._normalize_state(env.x.copy())]
     state_context = np.tile(state.T, (mpc.n_context, 1))
     action_context = np.zeros((mpc.n_context, CSTRSystem.nu))
 
@@ -976,6 +978,7 @@ def simulate(cfg: "Optional[RunConfig]" = None, progress: bool = False) -> dict:
                 X_pred.append(nan_pred)
 
             X.append(obs.copy())
+            X_true.append(env._normalize_state(env.x.copy()))
             U.append(u_opt)
             SP.append(sp.copy())
             timestep += 1
@@ -990,6 +993,7 @@ def simulate(cfg: "Optional[RunConfig]" = None, progress: bool = False) -> dict:
     solve_ok_arr = np.asarray(solve_ok, dtype=bool)
     out = {
         "X": np.squeeze(np.array(X)),
+        "X_true": np.squeeze(np.array(X_true)),
         "X_pred": np.squeeze(np.array(X_pred)),
         "U": np.squeeze(np.array(U)),
         "SP": np.squeeze(np.array(SP)),

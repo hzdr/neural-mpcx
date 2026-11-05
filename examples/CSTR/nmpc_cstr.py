@@ -996,6 +996,8 @@ def simulate(cfg: "Optional[RunConfig]" = None, progress: bool = False) -> dict:
     solve_ok_arr = np.asarray(solve_ok, dtype=bool)
     out = {
         "X": np.squeeze(np.array(X)),
+        # step() returns the clean plant state; noise enters only via measure().
+        "X_true": np.squeeze(np.array(X)),
         "X_pred": np.squeeze(np.array(X_pred)),
         "U": np.squeeze(np.array(U)),
         "SP": np.squeeze(np.array(SP)),

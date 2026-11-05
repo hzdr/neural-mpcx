@@ -436,7 +436,7 @@ def _neural_vs_nmpc(frame, bench, outdir) -> List[Path]:
         return []
     p0, p1 = MISMATCH_PARAMS[bench.key]
     pivot = cases.pivot_table(index=[p0, p1], columns="controller",
-                              values="iae_norm", aggfunc="median")
+                              values="iae_norm_true", aggfunc="median")
     pivot = pivot.dropna()
     if pivot.empty or "neural" not in pivot or "nmpc" not in pivot:
         return []
@@ -451,7 +451,7 @@ def _neural_vs_nmpc(frame, bench, outdir) -> List[Path]:
                edgecolor="black", linewidth=0.5, zorder=3, label="neural MPC")
     ax.set_yticks(y, [f"{a:g} / {b:g}" for a, b in pivot.index], fontsize=ps.TICK_SIZE)
     ax.set_ylabel(f"{p0} / {p1}", fontsize=ps.LABEL_SIZE)
-    ax.set_xlabel(r"IAE$_{\mathrm{norm}}$ [–]")
+    ax.set_xlabel(r"IAE$_{\mathrm{norm}}$ on the true output [–]")
     ax.set_title(f"{bench.label}:\ndegradation under identical mismatch",
                  fontsize=ps.TITLE_SIZE)
     ax.legend(loc="best", fontsize=ps.LEGEND_SIZE)

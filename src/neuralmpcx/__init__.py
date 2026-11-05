@@ -10,7 +10,7 @@ r"""Neural MPCX (neuralmpcx) is a Model Predictive Control toolkit with neural M
 ==================== ========================================================
 """
 
-__version__ = "3.1.6"
+__version__ = "3.1.7"
 
 __all__ = ["Nlp", "Solution"]
 

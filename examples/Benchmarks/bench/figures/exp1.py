@@ -46,6 +46,10 @@ EXPERIMENT = "exp1"
 #: population; the thinning applies to the drawn traces alone, and the indices
 #: are fixed so the figure stays reproducible.
 TRACE_REPLICATES = (0, 4, 8, 12, 16)
+IAE_SERIES = (
+    ("iae_norm", "measured output", ps.CATEGORICAL[0], "o", 0.18),
+    ("iae_norm_true", "true output", ps.CATEGORICAL[1], "s", -0.18),
+)
 
 
 def draw_fan(ax, ax_u, frame, bench, ts) -> dict | None:
@@ -181,13 +185,15 @@ def _offset_dots(frame, bench, outdir) -> List[Path]:
         1, 2, figsize=(7.6, max(3.0, 0.55 * len(sigmas) + 1.4)), sharey=True,
     )
 
+    series = [s for s in IAE_SERIES
+              if s[0] in frame and frame[s[0]].notna().any()]
+
     n_dropped = 0
     n_no_offset = 0
-    dropped_rows: List[int] = []
+    dropped_y: List[float] = []
     for row, sigma in enumerate(sigmas):
         cell = frame[frame["noise_sigma_pct"] == sigma]
         offsets = cell["ss_offset"].to_numpy(float)
-        iae = cell["iae_norm"].to_numpy(float)
 
         # The offset is signed, so median_iqr's "rank non-finite worst" rule
         # does not apply: it would report a diverged run as a large positive
@@ -203,22 +209,31 @@ def _offset_dots(frame, bench, outdir) -> List[Path]:
             ax_off.vlines(np.median(offsets[finite_off]), row - 0.34, row + 0.34,
                           color="black", linewidth=1.8, zorder=5)
 
-        # A log axis has no room for a non-finite or non-positive value. Those
-        # runs go to the right edge and into the caption instead of vanishing.
-        plottable = np.isfinite(iae) & (iae > 0.0)
-        if (~plottable).any():
-            n_dropped += int((~plottable).sum())
-            dropped_rows.append(row)
-        if plottable.any():
-            y = row + rng.uniform(-0.22, 0.22, size=int(plottable.sum()))
-            ax_iae.scatter(iae[plottable], y, s=13, alpha=0.7, color=ink,
-                           edgecolor="none", zorder=3)
-            # IAE is positive and larger is worse, so the same rule the tables
-            # use applies: non-finite runs rank worst and move the median.
-            iae_median = _metrics.median_iqr(iae)["median"]
-            if np.isfinite(iae_median) and iae_median > 0.0:
-                ax_iae.vlines(iae_median, row - 0.34, row + 0.34,
-                              color="black", linewidth=1.8, zorder=5)
+        for column, label, color, marker, dy in series:
+            iae = cell[column].to_numpy(float)
+            centre = row + dy if len(series) > 1 else row
+            half = 0.14 if len(series) > 1 else 0.34
+
+            # A log axis has no room for a non-finite or non-positive value.
+            # runs go to the right edge and into the caption instead of
+            # vanishing.
+            plottable = np.isfinite(iae) & (iae > 0.0)
+            if (~plottable).any():
+                n_dropped += int((~plottable).sum())
+                dropped_y.append(centre)
+            if plottable.any():
+                y = centre + rng.uniform(-0.65 * half, 0.65 * half,
+                                         size=int(plottable.sum()))
+                ax_iae.scatter(iae[plottable], y, s=13, alpha=0.7, color=color,
+                               marker=marker, edgecolor="none", zorder=3,
+                               label=label if row == 0 else None)
+                # IAE is positive and larger is worse, so the same rule the
+                # tables use applies: non-finite runs rank worst and move the
+                # median.
+                iae_median = _metrics.median_iqr(iae)["median"]
+                if np.isfinite(iae_median) and iae_median > 0.0:
+                    ax_iae.vlines(iae_median, centre - half, centre + half,
+                                  color=color, linewidth=1.8, zorder=5)
 
     ax_off.axvline(0.0, color=ps.COLOR_THRESHOLD, linewidth=1.4, zorder=2)
     ax_off.set_xlabel(f"steady-state offset "
@@ -228,11 +243,12 @@ def _offset_dots(frame, bench, outdir) -> List[Path]:
     ps.log_axis_plain(ax_iae)
     ax_iae.axvline(1.0, color=ps.COLOR_THRESHOLD, linestyle="--", linewidth=1.0,
                    zorder=2)
-    if dropped_rows:
+    if dropped_y:
         edge = ax_iae.get_xlim()[1]
-        ps.annotate_failures(ax_iae, [edge] * len(dropped_rows), dropped_rows,
-                             [True] * len(dropped_rows), label="non-finite IAE")
+        ps.annotate_failures(ax_iae, [edge] * len(dropped_y), dropped_y,
+                             [True] * len(dropped_y), label="non-finite IAE")
         ax_iae.set_xlim(right=edge)
+    if ax_iae.get_legend_handles_labels()[0]:
         ax_iae.legend(loc="best", fontsize=ps.LEGEND_SIZE)
     ax_iae.set_xlabel(r"IAE$_{\mathrm{norm}}$ [–]")
 
@@ -252,13 +268,21 @@ def _offset_dots(frame, bench, outdir) -> List[Path]:
                        f"on a log axis")
     missing = (f" {' and '.join(undrawn)}; both counts are inside the "
                f"{len(frame)} total." if undrawn else "")
+    if len(series) > 1:
+        iae_note = (" Each noise level carries two IAE rows: the measured "
+                    "output, which includes the sensor noise, and the "
+                    "noise-free plant output. Their gap is the cost the sensor "
+                    "alone adds.")
+    else:
+        iae_note = (" The true-output IAE is not in the store for these runs; "
+                    "re-simulate exp1 to draw it.")
     ps.caption(
         fig,
         f"One dot per run, {len(frame)} in total, jittered within its noise "
         f"level. Left of the zero line the controller settles below the "
         f"setpoint, right of it above. The offset bar is the median over the "
-        f"runs with a finite offset; the IAE bar ranks non-finite runs worst, "
-        f"as the tables do.{missing}",
+        f"runs with a finite offset; the IAE bars rank non-finite runs worst, "
+        f"as the tables do.{iae_note}{missing}",
     )
     fig.tight_layout()
     return ps.save(fig, f"exp1_offset_dots_{bench.key}", outdir)

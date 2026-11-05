@@ -5,6 +5,40 @@ All notable changes to NeuralMPCX will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.1.7] - 2026-11-05
+
+### Fixed
+
+- **The two-tank benchmark's measurement noise acted as process noise.**
+  `NtiSystem.step` in `neural_mpc_cts.py` wrote the noisy value back into
+  `self.x`, so the noise drove the tank dynamics instead of corrupting only the
+  sensor reading. The plant state now stays clean and `step()` returns a noisy
+  copy, as the CSTR environment already did. **Behaviour-changing:** every
+  two-tank exp1 run with `noise_sigma_pct > 0` had simulated the old model.
+  exp1 was re-simulated with `run_experiments.py --only exp1 --force` (run ids
+  digest the spec, not the code, so `--resume` would not have marked them
+  stale), and every figure and table was regenerated from the new store.
+
+### Added
+
+- **A second, true-output IAE.** The existing `iae_tracked` / `iae_norm` score
+  the measured output, which carries a
+  noise bias that is proportional to sigma. New `iae_tracked_true` /
+  `iae_norm_true` scores the noise-free plant output.
+- The exp1 tracking-cost panel (`exp1_offset_dots_*`) draws the measured and
+  true-output IAE at each noise level.
+- `T1_measurement_noise` gains an `IAE_norm_true [IQR]` column beside
+  `IAE_norm [IQR]`.
+- Tests: plant state of a noisy run matches a clean run on both benchmarks;
+  the physics-NMPC noise guard; the true-IAE fallback for noise-free rows.
+
+### Changed
+
+- **The neural-versus-physics comparisons use the true-output IAE.** `exp3_neural_vs_nmpc` and the exp4 real-time table
+  now read `iae_norm_true`. Every NMPC run is noise-free, so their numbers
+  stay the same.
+- Config expansion rejects `noise_sigma_pct > 0` with `controller: "nmpc"`.
+
 ## [3.1.6] - 2026-10-30
 
 ### Added
