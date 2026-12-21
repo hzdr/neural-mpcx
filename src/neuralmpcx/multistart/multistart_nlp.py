@@ -76,18 +76,20 @@ class MultistartNlp(Nlp[SymType]):
             dict[str, npt.ArrayLike],
             Iterable[Optional[dict[str, npt.ArrayLike]]],
         ] = None,
+        lam_x0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
+        lam_g0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
     ) -> Solution[SymType]:
         """Solves the NLP from every candidate in ``vals0``, returning the
         best solution (success first, then lowest objective)."""
         if vals0 is None or isinstance(vals0, dict):
-            return super().solve(pars, vals0)
+            return super().solve(pars, vals0, lam_x0=lam_x0, lam_g0=lam_g0)
         best: Optional[Solution[SymType]] = None
         for candidate in vals0:
-            sol = super().solve(pars, candidate)
+            sol = super().solve(pars, candidate, lam_x0=lam_x0, lam_g0=lam_g0)
             if best is None or (sol.success, -sol.f) > (best.success, -best.f):
                 best = sol
         if best is None:  # empty iterable: fall back to the plain solve
-            return super().solve(pars, None)
+            return super().solve(pars, None, lam_x0=lam_x0, lam_g0=lam_g0)
         return best
 
     def solve(
@@ -98,5 +100,7 @@ class MultistartNlp(Nlp[SymType]):
             dict[str, npt.ArrayLike],
             Iterable[Optional[dict[str, npt.ArrayLike]]],
         ] = None,
+        lam_x0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
+        lam_g0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
     ) -> Solution[SymType]:
-        return self.solve_multi(pars, vals0)
+        return self.solve_multi(pars, vals0, lam_x0=lam_x0, lam_g0=lam_g0)

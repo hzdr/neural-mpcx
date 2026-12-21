@@ -174,7 +174,7 @@ class Nlp(HasObjective[SymType], SupportsDeepcopyAndPickle):
                 "so the function must be wrapped in MX.",
                 RuntimeWarning,
             )
-        S = self._solver
+        S = self.solver
         if S is None:
             raise RuntimeError("Solver not yet initialized.")
 

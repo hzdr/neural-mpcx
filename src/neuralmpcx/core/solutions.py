@@ -1,12 +1,15 @@
 """Contains classes and methods to store the solution of an NLP problem after a call
-to :meth:`neuralmpcx.Nlp.solve` or :meth:`neuralmpcx.multistart.MultistartNlp.solve_multi`."""
+to :meth:`neuralmpcx.Nlp.solve` or :meth:`neuralmpcx.multistart.MultistartNlp.solve_multi`.
+"""
 
 from collections.abc import Iterable as _Iterable
 from dataclasses import dataclass as _dataclass
-from functools import partial as _partial
+from dataclasses import field as _field
 from itertools import product as _product
 from typing import Any as _Any
+from typing import Callable as _Callable
 from typing import Generic as _Generic
+from typing import Optional as _Optional
 from typing import TypeVar as _TypeVar
 from typing import Union
 
@@ -26,7 +29,7 @@ from .data import cs2array as _cs2array
 SymType = _TypeVar("SymType", cs.SX, cs.MX)
 
 
-@_dataclass(frozen=True, repr=False, order=True)
+@_dataclass(frozen=True, init=False, repr=False, order=True)
 class Solution(_Generic[SymType]):
     """Class containing information on the solution of a solver's run for an instance of
     :class:`neuralmpcx.Nlp`."""
@@ -43,22 +46,70 @@ class Solution(_Generic[SymType]):
     dual_vars: dict[str, SymType]
     """Symbolical dual variables."""
 
-    dual_vals: dict[str, cs.DM]
-    """Optimal values of the dual variables."""
-
     stats: dict[str, _Any]
     """Statistics of the solver for this solution's run."""
 
-    _get_value: _partial
+    _get_value: _Any = _field(compare=False)
+    _dual_vals: Union[dict[str, cs.DM], _Callable[[], dict[str, cs.DM]]] = _field(
+        compare=False
+    )
+    lam_x: _Optional[cs.DM] = _field(default=None, compare=False)
+    lam_g: _Optional[cs.DM] = _field(default=None, compare=False)
+    _all_vars: _Optional[SymType] = _field(default=None, compare=False)
+    _all_vals: _Any = _field(default=None, compare=False)
+
+    def __init__(
+        self,
+        f: float,
+        vars: dict[str, SymType],
+        vals: dict[str, cs.DM],
+        dual_vars: dict[str, SymType],
+        dual_vals: Union[dict[str, cs.DM], _Callable[[], dict[str, cs.DM]]],
+        stats: dict[str, _Any],
+        _get_value: _Any = None,
+        *,
+        lam_x: _Optional[cs.DM] = None,
+        lam_g: _Optional[cs.DM] = None,
+        _all_vars: _Optional[SymType] = None,
+        _all_vals: _Any = None,
+    ) -> None:
+        object.__setattr__(self, "f", f)
+        object.__setattr__(self, "vars", vars)
+        object.__setattr__(self, "vals", vals)
+        object.__setattr__(self, "dual_vars", dual_vars)
+        object.__setattr__(self, "_dual_vals", dual_vals)
+        object.__setattr__(self, "stats", stats)
+        object.__setattr__(self, "_get_value", _get_value)
+        object.__setattr__(self, "lam_x", lam_x)
+        object.__setattr__(self, "lam_g", lam_g)
+        object.__setattr__(self, "_all_vars", _all_vars)
+        object.__setattr__(self, "_all_vals", _all_vals)
+
+    @property
+    def dual_vals(self) -> dict[str, cs.DM]:
+        """Optimal dual variable values, computed on first access and cached."""
+        dv = self._dual_vals
+        if callable(dv):
+            dv = dv()
+            object.__setattr__(self, "_dual_vals", dv)
+        return dv
 
     @property
     def all_vars(self) -> SymType:
         """Gets all the variables of the solution in a vector."""
+        if self._all_vars is not None:
+            return self._all_vars
         return self._get_value.keywords["old"]
 
     @property
     def all_vals(self) -> cs.DM:
         """Gets all the values of the solution in a vector."""
+        av = self._all_vals
+        if callable(av):
+            av = av()
+            object.__setattr__(self, "_all_vals", av)
+        if av is not None:
+            return av
         return self._get_value.keywords["new"]
 
     @property
@@ -100,7 +151,9 @@ class Solution(_Generic[SymType]):
             free. This can occur when there are symbols that are outside the solution's
             variables, and thus have not been substituted by a numerical value.
         """
-        return self._get_value(x, eval=eval)
+        if self._get_value is not None:
+            return self._get_value(x, eval=eval)
+        return subsevalf(x, self.all_vars, self.all_vals, eval=eval)
 
     def __repr__(self) -> str:
         return (

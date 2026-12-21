@@ -186,7 +186,8 @@ class NlpDebug:
             Raises in case the given group is invalid.
         """
         stack = _dropwhile(
-            lambda f: f[0].f_globals["__name__"].startswith("neuralmpcx."), _walk_stack(None)
+            lambda f: f[0].f_globals["__name__"].startswith("neuralmpcx."),
+            _walk_stack(None),
         )
         frame, lineno = next(stack)
         traceback = _getframeinfo(frame, context=3)

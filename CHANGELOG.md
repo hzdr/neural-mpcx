@@ -5,6 +5,38 @@ All notable changes to NeuralMPCX will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.2.0] - 2026-12-21
+
+Lower cost per control cycle, LSTM controllers that run without PyTorch, and better-conditioned estimators.
+
+### Added
+
+- `HasObjective.solve()`, `MultistartNlp`, and `Mpc.solve_mpc()` accept the dual warm starts `lam_x0` and `lam_g0`. They enable OSQP's `warm_start_dual` and, with `warm_start_init_point="yes"`, IPOPT's dual warm start. On a Van der Pol NMPC (`N=20`, 30 steps), IPOPT needed 26% fewer iterations and 33% less solve time.
+- Shifted-horizon warm start: pass `shift_warmstart=True` to `set_dynamics()` or `set_neural_dynamics()`, or per call to `solve_mpc()`. It is off by default because it slowed OSQP slightly.
+- `CasadiLSTM.load_state_dict()` reads `.npz` archives, NumPy arrays and CasADi `DM` values besides PyTorch tensors.
+- Benchmarks: a two-tank LSTM training script and notebook, CSTR identification data, and a context-versus-zero initialization figure.
+
+### Changed
+
+- `init_solver()` computes the NLP parameter layout and the primal and dual index slices once. Packing and unpacking a solution dropped from 5.26 ms to 0.26 ms. `Solution.dual_vals` is computed on first access.
+- In a single-start NLP, `solve_mpc()` reuses the previous solution's duals when it warm-starts from that solution. Passing `vals0` disables the reuse.
+- One-off `dynamic_pars` overrides no longer alter the stored tuning parameters or initial values, and they expire after each solve. `refresh_solver()` keeps the conic/QP solver type.
+- `neuralmpcx.neural` no longer imports PyTorch, so an LSTM controller runs without `libtorch` in memory. Weights are cached as `float64` `DM` at load time. The numeric context warmup runs 3–4 times faster and a teacher-forced step 1.5 times faster.
+- `KalmanFilter`, `ExtendedKalmanFilter`, `AugmentedKalmanFilter`, and `AugmentedExtendedKalmanFilter` update the covariance in symmetrized Joseph form and solve with a Cholesky factor. The covariance stays symmetric positive definite with a very small `R` and over long runs. Optimal trajectories change by at most 1.2e-15.
+- `MovingHorizonEstimator` drops the per-cycle SVD condition check and no longer edits the process-wide warning filters, so concurrent estimators are thread-safe. Box-bound duals shift with the window; on a constrained example IPOPT needed 23% fewer iterations.
+
+### Fixed
+
+- `CasadiLSTM` builds models without projection (`proj_size=0`) and without biases (`bias=False`).
+- `remove_variable_bounds()` on only a lower or an upper bound keeps the opposite bound and its multiplier.
+- Each `Solution` keeps a snapshot of its primal and dual symbols, so later edits to the NLP cannot desynchronize them from the lazily computed dual values.
+- `CasadiLSTM.estimate_numeric()` checks channel and step counts across the input, output and disturbance histories. A malformed history raises `ValueError` before the warmup can mix up channels or time steps.
+- LSTMs with biases add the gate terms in the original order again, so existing models reproduce their old floating-point results.
+- The no-PyTorch MPC regression test blocks `torch` imports without interfering with the modules SciPy loads.
+- Regression tests cover both tolerance settings and check that dual multipliers are forwarded only when compatible. A new primal guess disables the automatic dual reuse.
+- `MovingHorizonEstimator.retune(covariance_scale=...)` scales the companion filter covariance, the buffered arrival covariances and the initial prior together. A uniform scale preserves the Kalman gain and the measurement window. Explicit covariance arguments stay absolute.
+
+
 ## [3.1.7] - 2026-11-05
 
 ### Fixed

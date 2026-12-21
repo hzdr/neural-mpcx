@@ -58,7 +58,7 @@ from typing import Optional, Sequence, Union
 import casadi as cs
 import numpy as np
 import numpy.typing as npt
-from scipy.linalg import solve_triangular
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
 
 __all__ = [
     "KalmanFilter",
@@ -294,14 +294,10 @@ def bias_detectability(
     redundant_dy: tuple[int, ...] = ()
     if n_bias and gained < n_bias:
         redundant_du = tuple(
-            c
-            for c in du
-            if rank_of([i for i in du if i != c], dy) == rank
+            c for c in du if rank_of([i for i in du if i != c], dy) == rank
         )
         redundant_dy = tuple(
-            c
-            for c in dy
-            if rank_of(du, [i for i in dy if i != c]) == rank
+            c for c in dy if rank_of(du, [i for i in dy if i != c]) == rank
         )
 
     return {
@@ -391,7 +387,12 @@ def _warn_plant_rank_deficiency(report: dict, stacklevel: int = 3) -> None:
 _COND_WARN = 1e10
 
 
-def _inv_chol(A: npt.ArrayLike, name: str) -> npt.NDArray[np.floating]:
+def _inv_chol(
+    A: npt.ArrayLike,
+    name: str,
+    *,
+    warn_ill_conditioned: bool = True,
+) -> npt.NDArray[np.floating]:
     """Return the weight factor ``W`` with ``W.T @ W == inv(A)`` exactly.
 
     The moving-horizon cost weights residuals by the *inverse* of a covariance.
@@ -408,6 +409,11 @@ def _inv_chol(A: npt.ArrayLike, name: str) -> npt.NDArray[np.floating]:
         Symmetric positive-definite covariance.
     name : str
         Name of the matrix, for error messages.
+    warn_ill_conditioned : bool, optional
+        Emit a ``UserWarning`` when ``A`` is ill-conditioned. Defaults to True.
+        The per-cycle arrival-cost update passes False, so a marginally
+        conditioned prior does not flood the log or touch the process-global
+        ``warnings.filters``.
 
     Returns
     -------
@@ -418,21 +424,27 @@ def _inv_chol(A: npt.ArrayLike, name: str) -> npt.NDArray[np.floating]:
     Raises
     ------
     ValueError
-        If ``A`` is not square, not symmetric, or not positive definite.
+        If ``A`` is not square, not finite, not symmetric, or not positive
+        definite.
 
     Warns
     -----
     UserWarning
-        If ``A`` is ill-conditioned (``cond(A) > 1e10``).
+        If ``warn_ill_conditioned`` is True and ``A`` is ill-conditioned
+        (``cond_1(A) > 1e10``).
     """
     arr = _ensure_array(A, name)
     if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
         raise ValueError(f"{name} must be a square matrix, got shape {arr.shape}")
     if arr.shape[0] == 0:
         return np.zeros((0, 0), dtype=np.float64)
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(
+            f"{name} must be positive definite (contains non-finite values)."
+        )
 
-    asym = float(np.max(np.abs(arr - arr.T))) if arr.size else 0.0
-    scale = max(1.0, float(np.max(np.abs(arr)))) if arr.size else 1.0
+    asym = float(np.max(np.abs(arr - arr.T)))
+    scale = max(1.0, float(np.max(np.abs(arr))))
     if asym > 1e-8 * scale:
         raise ValueError(
             f"{name} must be symmetric; the largest asymmetry is {asym:.3g}. A "
@@ -456,8 +468,17 @@ def _inv_chol(A: npt.ArrayLike, name: str) -> npt.NDArray[np.floating]:
             "weights that the moving-horizon literature usually writes.)"
         ) from exc
 
-    if arr.size:
-        cond = float(np.linalg.cond(arr))
+    W = solve_triangular(
+        L,
+        np.eye(arr.shape[0], dtype=np.float64),
+        lower=True,
+        check_finite=False,
+    )
+
+    if warn_ill_conditioned:
+        # W.T @ W == inv(arr) gives the exact 1-norm condition number
+        # without the O(n^3) SVD in np.linalg.cond.
+        cond = float(np.linalg.norm(arr, 1) * np.linalg.norm(W.T @ W, 1))
         if cond > _COND_WARN:
             warnings.warn(
                 f"{name} is ill-conditioned (cond = {cond:.3g}); the "
@@ -468,7 +489,36 @@ def _inv_chol(A: npt.ArrayLike, name: str) -> npt.NDArray[np.floating]:
                 stacklevel=3,
             )
 
-    return solve_triangular(L, np.eye(arr.shape[0]), lower=True)
+    return W
+
+
+def _kalman_measurement_update(
+    x_prior: npt.NDArray[np.floating],
+    P_prior: npt.NDArray[np.floating],
+    y_res: npt.NDArray[np.floating],
+    H: npt.NDArray[np.floating],
+    R: npt.NDArray[np.floating],
+    I_n: npt.NDArray[np.floating],
+) -> tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]:
+    """Joseph-form Kalman measurement update with Cholesky innovation solve."""
+    if y_res.shape[0] == 0:
+        return x_prior, 0.5 * (P_prior + P_prior.T)
+
+    PHt = P_prior @ H.T
+    S = H @ PHt + R
+    S = 0.5 * (S + S.T)
+
+    try:
+        c, lower = cho_factor(S, lower=True, check_finite=True)
+        K = cho_solve((c, lower), PHt.T, check_finite=False).T
+    except (np.linalg.LinAlgError, ValueError):
+        K = np.linalg.solve(S, PHt.T).T
+
+    x_post = x_prior + K @ y_res
+    IKH = I_n - K @ H
+    P_post = IKH @ P_prior @ IKH.T + K @ R @ K.T
+    P_post = 0.5 * (P_post + P_post.T)
+    return x_post, P_post
 
 
 def _inv_chol_blocks(
@@ -708,8 +758,9 @@ class KalmanFilter:
             self._x_est = _ensure_column_vector(x0, self._nx, "x0")
 
         # Initialize error covariance
+        self._I = np.eye(self._nx, dtype=np.float64)
         if P0 is None:
-            self._P = np.eye(self._nx, dtype=np.float64)
+            self._P = self._I.copy()
         else:
             self._P = _ensure_array(P0, "P0")
             if self._P.shape != (self._nx, self._nx):
@@ -766,7 +817,8 @@ class KalmanFilter:
         self._x_est = self._Ad @ self._x_est + self._Bd @ u_vec
 
         # Covariance prediction
-        self._P = self._Ad @ self._P @ self._Ad.T + self._Q
+        P_pred = self._Ad @ self._P @ self._Ad.T + self._Q
+        self._P = 0.5 * (P_pred + P_pred.T)
 
     def update(self, y: npt.ArrayLike, u: Optional[npt.ArrayLike] = None) -> None:
         """Measurement update (correction step).
@@ -785,9 +837,10 @@ class KalmanFilter:
         Updates::
 
             y_pred = Cd @ x_pred + Dd @ u
-            K = P_pred @ Cd.T @ inv(Cd @ P_pred @ Cd.T + R)
+            S = Cd @ P_pred @ Cd.T + R
+            K = P_pred @ Cd.T @ inv(S)
             x_est = x_pred + K @ (y - y_pred)
-            P = (I - K @ Cd) @ P_pred
+            P = (I - K @ Cd) @ P_pred @ (I - K @ Cd).T + K @ R @ K.T
         """
         y_vec = _ensure_column_vector(y, self._ny, "y")
 
@@ -797,21 +850,11 @@ class KalmanFilter:
             u_vec = _ensure_column_vector(u, self._nu, "u")
             y_pred = y_pred + self._Dd @ u_vec
 
-        # Measurement residual (innovation)
+        # Measurement residual (innovation) and Joseph-form update
         y_res = y_vec - y_pred
-
-        # Innovation covariance
-        S = self._Cd @ self._P @ self._Cd.T + self._R
-
-        # Kalman gain
-        K = self._P @ self._Cd.T @ np.linalg.inv(S)
-
-        # State estimate update
-        self._x_est = self._x_est + K @ y_res
-
-        # Error covariance update
-        I = np.eye(self._nx, dtype=np.float64)
-        self._P = (I - K @ self._Cd) @ self._P
+        self._x_est, self._P = _kalman_measurement_update(
+            self._x_est, self._P, y_res, self._Cd, self._R, self._I
+        )
 
     def reset(
         self,
@@ -956,9 +999,7 @@ class ExtendedKalmanFilter:
         # Process the measurement map: CasADi function or linear matrix C
         if isinstance(h, cs.Function):
             if h.n_in() != 1:
-                raise ValueError(
-                    f"h must take exactly 1 input (x), got {h.n_in()}"
-                )
+                raise ValueError(f"h must take exactly 1 input (x), got {h.n_in()}")
             if h.size2_in(0) != 1:
                 raise ValueError(
                     f"h input must be a column vector, got shape {h.size_in(0)}"
@@ -1013,8 +1054,9 @@ class ExtendedKalmanFilter:
             self._x_est = _ensure_column_vector(x0, self._nx, "x0")
 
         # Initialize error covariance
+        self._I = np.eye(self._nx, dtype=np.float64)
         if P0 is None:
-            self._P = np.eye(self._nx, dtype=np.float64)
+            self._P = self._I.copy()
         else:
             self._P = _ensure_array(P0, "P0")
             if self._P.shape != (self._nx, self._nx):
@@ -1075,7 +1117,8 @@ class ExtendedKalmanFilter:
         self._x_est = self._f(self._x_est, u_vec).full()
 
         # Covariance prediction
-        self._P = F_k @ self._P @ F_k.T + self._Q
+        P_pred = F_k @ self._P @ F_k.T + self._Q
+        self._P = 0.5 * (P_pred + P_pred.T)
 
     def update(self, y: npt.ArrayLike, u: Optional[npt.ArrayLike] = None) -> None:
         """Measurement update (correction step).
@@ -1096,9 +1139,10 @@ class ExtendedKalmanFilter:
 
             H_k    = dh/dx evaluated at x_pred
             y_pred = h(x_pred)
-            K = P_pred @ H_k.T @ inv(H_k @ P_pred @ H_k.T + R)
+            S = H_k @ P_pred @ H_k.T + R
+            K = P_pred @ H_k.T @ inv(S)
             x_est = x_pred + K @ (y - y_pred)
-            P = (I - K @ H_k) @ P_pred
+            P = (I - K @ H_k) @ P_pred @ (I - K @ H_k).T + K @ R @ K.T
         """
         y_vec = _ensure_column_vector(y, self._ny, "y")
 
@@ -1106,21 +1150,11 @@ class ExtendedKalmanFilter:
         H_k = self._H_jac(self._x_est).full()
         y_pred = self._h(self._x_est).full()
 
-        # Measurement residual (innovation)
+        # Measurement residual (innovation) and Joseph-form update
         y_res = y_vec - y_pred
-
-        # Innovation covariance
-        S = H_k @ self._P @ H_k.T + self._R
-
-        # Kalman gain
-        K = self._P @ H_k.T @ np.linalg.inv(S)
-
-        # State estimate update
-        self._x_est = self._x_est + K @ y_res
-
-        # Error covariance update
-        I = np.eye(self._nx, dtype=np.float64)
-        self._P = (I - K @ H_k) @ self._P
+        self._x_est, self._P = _kalman_measurement_update(
+            self._x_est, self._P, y_res, H_k, self._R, self._I
+        )
 
     def reset(
         self,
@@ -1399,9 +1433,7 @@ class AugmentedKalmanFilter:
         )
 
         # Construct augmented output matrix C_aug
-        self._C_aug = np.hstack(
-            [Cd_arr, Dd_arr @ self._S_du, self._S_dy]
-        )
+        self._C_aug = np.hstack([Cd_arr, Dd_arr @ self._S_du, self._S_dy])
         self._D_aug = Dd_arr
 
         # Process noise covariances
@@ -1474,8 +1506,9 @@ class AugmentedKalmanFilter:
         self._z_est = self._augmented_state(x0, du_bias0, dy_bias0)
 
         # Initialize error covariance
+        self._I = np.eye(self._n_aug, dtype=np.float64)
         if P0 is None:
-            self._P = np.eye(self._n_aug, dtype=np.float64)
+            self._P = self._I.copy()
         else:
             self._P = _ensure_array(P0, "P0")
             if self._P.shape != (self._n_aug, self._n_aug):
@@ -1641,7 +1674,8 @@ class AugmentedKalmanFilter:
         self._z_est = self._A_aug @ self._z_est + self._B_aug @ u_vec
 
         # Covariance prediction
-        self._P = self._A_aug @ self._P @ self._A_aug.T + self._Q_aug
+        P_pred = self._A_aug @ self._P @ self._A_aug.T + self._Q_aug
+        self._P = 0.5 * (P_pred + P_pred.T)
 
     def update(self, y: npt.ArrayLike, u: Optional[npt.ArrayLike] = None) -> None:
         """Measurement update (correction step).
@@ -1660,9 +1694,10 @@ class AugmentedKalmanFilter:
         Updates::
 
             y_pred = C_aug @ z_pred + D_aug @ u
-            K = P_pred @ C_aug.T @ inv(C_aug @ P_pred @ C_aug.T + R)
+            S = C_aug @ P_pred @ C_aug.T + R
+            K = P_pred @ C_aug.T @ inv(S)
             z_est = z_pred + K @ (y - y_pred)
-            P = (I - K @ C_aug) @ P_pred
+            P = (I - K @ C_aug) @ P_pred @ (I - K @ C_aug).T + K @ R @ K.T
         """
         y_vec = _ensure_column_vector(y, self._ny, "y")
 
@@ -1672,21 +1707,11 @@ class AugmentedKalmanFilter:
             u_vec = _ensure_column_vector(u, self._nu, "u")
             y_pred = y_pred + self._D_aug @ u_vec
 
-        # Measurement residual (innovation)
+        # Measurement residual (innovation) and Joseph-form update
         y_res = y_vec - y_pred
-
-        # Innovation covariance
-        S = self._C_aug @ self._P @ self._C_aug.T + self._R
-
-        # Kalman gain
-        K = self._P @ self._C_aug.T @ np.linalg.inv(S)
-
-        # Augmented state estimate update
-        self._z_est = self._z_est + K @ y_res
-
-        # Error covariance update
-        I = np.eye(self._n_aug, dtype=np.float64)
-        self._P = (I - K @ self._C_aug) @ self._P
+        self._z_est, self._P = _kalman_measurement_update(
+            self._z_est, self._P, y_res, self._C_aug, self._R, self._I
+        )
 
     def get_mpc_biases(self) -> dict[str, npt.NDArray[np.floating]]:
         """Get estimated biases in MPC-compatible format.
@@ -2802,11 +2827,11 @@ class MovingHorizonEstimator:
         """Weight factor for the arrival cost, repaired if the prior went sour.
 
         With ``arrival_cost='ekf'`` this factors the companion filter's
-        covariance every cycle. That covariance comes out of the non-Joseph
-        update ``(I - K H) P``, which is known to drift indefinite under strong
-        nonlinearity or a very confident ``R`` -- so on a long run the
-        factorization *will* eventually fail. Symmetrize, then add growing
-        jitter, then fall back to the construction-time prior.
+        covariance every cycle. The companion filter uses a symmetrized
+        Joseph-form update, but extreme conditioning or a singular prior can
+        still leave ``P`` numerically non-SPD. The repair symmetrizes ``P``,
+        adds growing jitter, and falls back to the construction-time prior if
+        both fail.
         """
         if self._arrival_cost == "constant":
             return self._W_P0
@@ -2816,13 +2841,18 @@ class MovingHorizonEstimator:
         n = P.shape[0]
         base = max(float(np.trace(P)) / n, 1.0) if n else 1.0
         for k in range(4):
-            candidate = P if k == 0 else P + (10.0**k) * np.finfo(float).eps * base * np.eye(n)
+            candidate = (
+                P if k == 0 else P + (10.0**k) * np.finfo(float).eps * base * np.eye(n)
+            )
             try:
-                with warnings.catch_warnings():
-                    # A marginally conditioned prior is normal mid-run; warning
-                    # once per cycle would drown the log.
-                    warnings.simplefilter("ignore", UserWarning)
-                    W = _inv_chol(candidate, "the arrival covariance")
+                # Marginally conditioned priors occur mid-run. Skip the
+                # per-cycle condition-number warning instead of editing the
+                # global warnings.filters.
+                W = _inv_chol(
+                    candidate,
+                    "the arrival covariance",
+                    warn_ill_conditioned=False,
+                )
             except ValueError:
                 continue
             if k:
@@ -2933,7 +2963,20 @@ class MovingHorizonEstimator:
         guess = np.clip(guess, self._lbz, self._ubz)
         return guess.ravel(order="F")
 
-    def _shift_forward(self, z_new: npt.NDArray[np.floating]) -> npt.NDArray[np.floating]:
+    def _warm_start_duals(self) -> Optional[npt.NDArray[np.floating]]:
+        """Previous box-bound multipliers shifted one slot to match ``_warm_start``."""
+        if self._lam_x is None:
+            return None
+        N, n_aug = self._N, self._n_aug
+        lam_mat = self._lam_x.reshape(n_aug, N + 1, order="F")
+        shifted = np.empty((n_aug, N + 1), dtype=np.float64)
+        shifted[:, :N] = lam_mat[:, 1:]
+        shifted[:, N] = lam_mat[:, N]
+        return shifted.ravel(order="F")
+
+    def _shift_forward(
+        self, z_new: npt.NDArray[np.floating]
+    ) -> npt.NDArray[np.floating]:
         """Roll the stored window one slot left and append ``z_new``."""
         N, n_aug = self._N, self._n_aug
         if self._Z is None:
@@ -3016,8 +3059,9 @@ class MovingHorizonEstimator:
         x0 = self._warm_start()
 
         call = {"x0": x0, "p": p, "lbx": lbx, "ubx": ubx}
-        if self._lam_x is not None:
-            call["lam_x0"] = self._lam_x
+        lam_x0 = self._warm_start_duals()
+        if lam_x0 is not None:
+            call["lam_x0"] = lam_x0
 
         t_start = time.perf_counter()
         sol = self._solver(**call)
@@ -3030,16 +3074,18 @@ class MovingHorizonEstimator:
             self._n_aug, self._N + 1, order="F"
         )
         finite = bool(np.all(np.isfinite(Z)))
-        converged = bool(stats.get("success", False)) or stats.get(
-            "return_status"
-        ) == "Solved_To_Acceptable_Level"
+        converged = (
+            bool(stats.get("success", False))
+            or stats.get("return_status") == "Solved_To_Acceptable_Level"
+        )
         # A restoration failure can hand back a garbage iterate, so finiteness
         # is checked even when the caller asked to accept whatever came out.
         accepted = finite and (converged or self._on_failure == "accept")
 
         if accepted:
             self._Z = Z
-            self._lam_x = np.asarray(sol["lam_x"], dtype=np.float64)
+            lam_x = np.asarray(sol["lam_x"], dtype=np.float64).ravel()
+            self._lam_x = lam_x if np.all(np.isfinite(lam_x)) else None
             self._last_cost = float(sol["f"])
             self._z_filtered = Z[:, -1:].copy()
         else:
@@ -3116,6 +3162,8 @@ class MovingHorizonEstimator:
         Q_dy: Optional[npt.ArrayLike] = None,
         R: Optional[npt.ArrayLike] = None,
         P0: Optional[npt.ArrayLike] = None,
+        *,
+        covariance_scale: float = 1.0,
     ) -> None:
         """Change the tuning in place, keeping the estimate and the window.
 
@@ -3128,8 +3176,13 @@ class MovingHorizonEstimator:
         Parameters
         ----------
         Q_x, Q_du, Q_dy, R, P0 : array_like, optional
-            New covariances; omitted ones keep their current value. Shapes are
-            as in the constructor.
+            Replacement covariances, absolute and in the constructor shapes.
+            ``covariance_scale`` does not scale values passed here.
+        covariance_scale : float, optional
+            Positive, finite multiplier for the companion covariance, the
+            buffered arrival covariances and the matrices you omit. Defaults
+            to 1. A uniform scale leaves the Kalman gain and the relative
+            weights of the moving-horizon terms unchanged.
 
         Notes
         -----
@@ -3138,16 +3191,19 @@ class MovingHorizonEstimator:
         the augmented filter. Its detectability check is not re-run, because the
         channel selection cannot change here and it already passed.
 
-        The arrival snapshots buffered from earlier cycles were computed under
-        the *old* tuning; they age out over ``horizon`` cycles.
+        A change in relative weights reaches new arrival snapshots only; the
+        older ones age out over ``horizon`` cycles.
         """
+        scale = float(covariance_scale)
+        if not np.isfinite(scale) or scale <= 0.0:
+            raise ValueError("covariance_scale must be positive and finite")
         cur_Q_x, cur_Q_du, cur_Q_dy = (b for b, _ in self._q_blocks(self._Q_aug))
 
-        new_Q_x = cur_Q_x if Q_x is None else _ensure_array(Q_x, "Q_x")
-        new_Q_du = cur_Q_du if Q_du is None else _ensure_array(Q_du, "Q_du")
-        new_Q_dy = cur_Q_dy if Q_dy is None else _ensure_array(Q_dy, "Q_dy")
-        new_R = self._R if R is None else _ensure_array(R, "R")
-        new_P0 = self._P0 if P0 is None else _ensure_array(P0, "P0")
+        new_Q_x = cur_Q_x * scale if Q_x is None else _ensure_array(Q_x, "Q_x")
+        new_Q_du = cur_Q_du * scale if Q_du is None else _ensure_array(Q_du, "Q_du")
+        new_Q_dy = cur_Q_dy * scale if Q_dy is None else _ensure_array(Q_dy, "Q_dy")
+        new_R = self._R * scale if R is None else _ensure_array(R, "R")
+        new_P0 = self._P0 * scale if P0 is None else _ensure_array(P0, "P0")
 
         old = self._aekf
         rebuilt = AugmentedExtendedKalmanFilter(
@@ -3166,7 +3222,7 @@ class MovingHorizonEstimator:
             x0=old.x_est,
             du_bias0=old.du_bias_est,
             dy_bias0=old.dy_bias_est,
-            P0=old.P,
+            P0=old.P * scale,
         )
 
         # Factor before committing, so a rejected covariance leaves the
@@ -3174,6 +3230,15 @@ class MovingHorizonEstimator:
         W_Q = _inv_chol_blocks(self._q_blocks(rebuilt._Q_aug))
         W_R = _inv_chol(rebuilt._ekf._R, "R")
         W_P0 = _inv_chol(new_P0, "P0")
+
+        if scale != 1.0:
+            self._snap_buf = deque(
+                ((z, P * scale) for z, P in self._snap_buf),
+                maxlen=self._snap_buf.maxlen,
+            )
+            # The objective and its box-bound multipliers scale inversely.
+            if self._lam_x is not None:
+                self._lam_x = self._lam_x / scale
 
         self._aekf = rebuilt
         self._f_aug, self._h_aug = rebuilt._f_aug, rebuilt._h_aug

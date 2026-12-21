@@ -28,6 +28,7 @@ Note on Naming: The repository and directory use the name `neural-mpcx`. The pac
 - [RNN-Based Dynamics in MPC](#rnn-based-dynamics-in-mpc)
   - [Warmup Algorithm](#warmup-algorithm)
   - [Measured Disturbances](#measured-disturbances)
+  - [Derivatives of the LSTM](#derivatives-of-the-lstm)
   - [Training an LSTM for Neural MPC](#training-an-lstm-for-neural-mpc)
 - [State Estimation](#state-estimation)
   - [Augmented Kalman Filter](#augmented-kalman-filter)
@@ -419,6 +420,37 @@ Teacher forcing maintains the stored states $(h_0^{(k)}, c_0^{(k)})$ outside the
 A measured disturbance (feedforward variable) is an observed, non-manipulated exogenous input. Register disturbances with `mpc.disturbance(name, size)`. NeuralMPCX allocates an NLP parameter of shape `(size, prediction_horizon)`. By default, `solve_mpc()` holds the latest measurement constant across the prediction horizon. To supply a planned trajectory, pass `dynamic_pars={<name>: array}`.
 
 For neural MPC, configure the model with `n_disturbances=nd` and enable support with `allow_disturbances=True` in `set_neural_dynamics`. Pass historical values to `disturbance_context` as an array of shape `(n_context, nd)`.
+
+### Derivatives of the LSTM
+
+At each iteration, IPOPT needs the constraint Jacobian and, by default, the Hessian of the Lagrangian. For the LSTM surrogate, CasADi computes both exactly with algorithmic differentiation (AD) on its expression graph.
+
+**Discrete time, differentiable map.** The LSTM is a discrete-time model that advances in steps $k = 0, 1, 2, \dots$. Each step is a smooth function of real-valued arguments,
+
+$$
+(h^{+},\, c^{+}) = F(u,\, h,\, c).
+$$
+
+The solver differentiates with respect to the input and state of a step, such as $\partial h^{+}/\partial h$ or $\partial c^{+}/\partial u$. A discrete model has no $dx/dt$, so time never enters the derivative. A discrete linear model works the same way: in $x^{+} = Ax + Bu$, $\partial x^{+}/\partial x = A$ and $\partial x^{+}/\partial u = B$. The LSTM replaces $Ax + Bu$ with a nonlinear map.
+
+**Exact derivatives.** `CasadiLSTM` builds the cell from CasADi primitives only ([casadi_lstm.py](src/neuralmpcx/neural/casadi_lstm.py), `_lstm_step`): matrix products, sums, element-wise products, the sigmoid written as $1/(1+e^{-z})$, and $\tanh$. The trained weights enter as numeric constants. CasADi applies the chain rule through each operation's known derivative:
+
+| Operation | Derivative |
+|---|---|
+| $W z$ | $W$ |
+| $a \odot b$ | $b$ with respect to $a$; $a$ with respect to $b$ |
+| $e^{z}$ | $e^{z}$ |
+| $\tanh(z)$ | $1 - \tanh^{2}(z)$ |
+
+The sigmoid derivative $\sigma(1-\sigma)$ follows from the chain rule through the exponential, the addition and the division. The result is exact up to floating-point rounding. CasADi picks forward or reverse mode from the problem dimensions, exploits Jacobian sparsity, and builds the derivative as a new graph that reuses intermediate results, so one derivative costs a few cell evaluations. CasADi falls back to finite differences only for external black-box functions, such as a `cs.Callback` without derivatives, and the network uses none.
+
+| Method | How it calculates | Error |
+|---|---|---|
+| Finite differences | $\big(F(x + h e_j) - F(x)\big)/h$, one evaluation per column | truncation and cancellation; depends on $h$ |
+| Symbolic expansion | writes out the derivative formula | exact; the expression grows with each operation |
+| Algorithmic differentiation (CasADi) | chain rule applied to the graph | exact up to rounding |
+
+**Smoothness and saturation.** Every operation in the cell is smooth, so the derivative exists at every state. The cell has no jumps, thresholds, `if` branches or ReLU clipping. When a gate saturates, the sigmoid or $\tanh$ flattens and its derivative approaches zero. The derivative exists there too, but a linearization at that point describes the cell poorly away from it, and Newton-type iterations started in that region slow down. The [warmup algorithm](#warmup-algorithm) teacher-forces $(h_0, c_0)$ on measured data, so the prediction rollout starts from a state the network has visited.
 
 ### Training an LSTM for Neural MPC
 

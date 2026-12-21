@@ -36,7 +36,11 @@ class TestIntegratorRealization(unittest.TestCase):
         original = mimo_tf2ss(G, ny=1, nu=4, Ts=30.0, balanced=False)
         self.assertEqual(original.nx, 4)
         ss = mimo_tf2ss(
-            G, ny=1, nu=4, Ts=30.0, balanced=False,
+            G,
+            ny=1,
+            nu=4,
+            Ts=30.0,
+            balanced=False,
             remove_unobservable_integrators=True,
         )
         self.assertEqual(ss.nx, 1)
@@ -52,14 +56,21 @@ class TestIntegratorRealization(unittest.TestCase):
             (0, 0): [TF(gain=1.3, time_constants=[5.0])],
             (1, 0): [TF(gain=0.01, time_constants=[7.0], has_integrator=True)],
             (1, 1): [TF(gain=-0.02, has_integrator=True)],
-            (1, 2): [TF(gain=0.03, delay=2.0, time_constants=[10.0], has_integrator=True)],
+            (1, 2): [
+                TF(gain=0.03, delay=2.0, time_constants=[10.0], has_integrator=True)
+            ],
         }
         actions = np.random.default_rng(42).normal(size=(300, 3))
         for method in ("zoh", "tustin", "foh"):
             with self.subTest(method=method):
                 original = mimo_tf2ss(G, 2, 3, Ts=0.5, method=method, balanced=False)
                 reduced = mimo_tf2ss(
-                    G, 2, 3, Ts=0.5, method=method, balanced=False,
+                    G,
+                    2,
+                    3,
+                    Ts=0.5,
+                    method=method,
+                    balanced=False,
                     remove_unobservable_integrators=True,
                 )
                 self.assertEqual(reduced.nx, original.nx - 2)
@@ -98,7 +109,12 @@ class TestIntegratorRealization(unittest.TestCase):
     def test_zero_state_realization_and_optional_continuous_matrices(self):
         G = {(0, 0): [TransferFunctionTerm(gain=5.0)]}
         ss = mimo_tf2ss(
-            G, 1, 1, Ts=0.1, balanced=False, store_continuous=False,
+            G,
+            1,
+            1,
+            Ts=0.1,
+            balanced=False,
+            store_continuous=False,
             remove_unobservable_integrators=True,
         )
         self.assertEqual(ss.nx, 0)
@@ -119,8 +135,11 @@ class TestIntegratorRealization(unittest.TestCase):
         actions = np.random.default_rng(69).normal(size=(1000, 4))
         assert_allclose(
             output_response(reduced.Ad, reduced.Bd, reduced.Cd, reduced.Dd, actions),
-            output_response(original.Ad, original.Bd, original.Cd, original.Dd, actions),
-            rtol=1e-9, atol=1e-9,
+            output_response(
+                original.Ad, original.Bd, original.Cd, original.Dd, actions
+            ),
+            rtol=1e-9,
+            atol=1e-9,
         )
 
     def test_grinding_filter_is_detectable_without_warnings(self):
@@ -128,9 +147,15 @@ class TestIntegratorRealization(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             kf = AugmentedKalmanFilter(
-                ss.Ad, ss.Bd, ss.Cd, ss.Dd,
-                du_index=[], dy_index=[0, 1, 2],
-                Q_x=np.eye(ss.nx) * 0.1, Q_dy=np.eye(3) * 0.01, R=np.eye(4),
+                ss.Ad,
+                ss.Bd,
+                ss.Cd,
+                ss.Dd,
+                du_index=[],
+                dy_index=[0, 1, 2],
+                Q_x=np.eye(ss.nx) * 0.1,
+                Q_dy=np.eye(3) * 0.01,
+                R=np.eye(4),
             )
         report = kf.detectability_report()
         self.assertTrue(report["detectable"])

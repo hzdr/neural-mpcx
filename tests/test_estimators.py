@@ -257,9 +257,7 @@ class TestExtendedKalmanFilter:
         P0 = np.eye(2) * 2.0
 
         kf = KalmanFilter(Ad, Bd, Cd, Q=Q, R=R, x0=x0, P0=P0)
-        ekf = ExtendedKalmanFilter(
-            _make_linear_f(Ad, Bd), Cd, Q=Q, R=R, x0=x0, P0=P0
-        )
+        ekf = ExtendedKalmanFilter(_make_linear_f(Ad, Bd), Cd, Q=Q, R=R, x0=x0, P0=P0)
 
         rng = np.random.default_rng(42)
         for _ in range(10):
@@ -442,9 +440,7 @@ class TestExtendedKalmanFilter:
         Bd = np.array([[0.0], [0.1]])
         C = np.array([[1.0, 0.0]])
 
-        ekf = ExtendedKalmanFilter(
-            _make_linear_f(Ad, Bd), C, x0=np.array([5.0, 5.0])
-        )
+        ekf = ExtendedKalmanFilter(_make_linear_f(Ad, Bd), C, x0=np.array([5.0, 5.0]))
 
         ekf.predict(u=np.array([0.0]))
         ekf.update(y=np.array([1.0]))
@@ -460,9 +456,7 @@ class TestExtendedKalmanFilter:
         Bd = np.array([[0.0], [0.1]])
         C = np.array([[1.0, 0.0]])
 
-        ekf = ExtendedKalmanFilter(
-            _make_linear_f(Ad, Bd), C, x0=np.array([5.0, 5.0])
-        )
+        ekf = ExtendedKalmanFilter(_make_linear_f(Ad, Bd), C, x0=np.array([5.0, 5.0]))
         ekf.reset()
 
         assert_allclose(ekf.x_est, np.zeros((2, 1)))
@@ -698,9 +692,7 @@ class TestAugmentedKalmanFilter:
         with pytest.raises(
             ValueError, match=r"Q_du must have shape \(1, 1\).*selected bias channels"
         ):
-            AugmentedKalmanFilter(
-                Ad, Bd, Cd, du_index=[0], dy_index=[], Q_du=np.eye(2)
-            )
+            AugmentedKalmanFilter(Ad, Bd, Cd, du_index=[0], dy_index=[], Q_du=np.eye(2))
 
     def test_casadi_dm_input(self):
         """Matrices and signals may arrive as ``cs.DM``."""
@@ -952,9 +944,7 @@ class TestAugmentedExtendedKalmanFilter:
         Q = np.eye(2) * 0.01
         R = np.array([[0.1]])
 
-        aekf = AugmentedExtendedKalmanFilter(
-            f, C, du_index=[], dy_index=[], Q_x=Q, R=R
-        )
+        aekf = AugmentedExtendedKalmanFilter(f, C, du_index=[], dy_index=[], Q_x=Q, R=R)
         ekf = ExtendedKalmanFilter(f, C, Q=Q, R=R)
 
         assert aekf.n_aug == 2
@@ -1205,8 +1195,7 @@ class TestAugmentedExtendedKalmanFilter:
         assert biases2["dy_bias"][0, 0] != 999.0
 
     def test_reset_round_trips_the_full_estimate(self):
-        """A fresh filter reset from another's estimate reproduces it exactly.
-        """
+        """A fresh filter reset from another's estimate reproduces it exactly."""
         Ad = np.array([[0.9, 0.1], [0.0, 0.95]])
         Bd = np.array([[0.0], [0.1]])
         f = _make_linear_f(Ad, Bd)
@@ -1320,9 +1309,7 @@ class TestAugmentedExtendedKalmanFilter:
         Bd = np.array([[0.0], [0.1]])
         x = cs.MX.sym("x", 2)
         u = cs.MX.sym("u", 1)
-        f = cs.Function(
-            "f", [x, u], [cs.DM(Ad) @ x + cs.DM(Bd) @ u, cs.sum1(x)]
-        )
+        f = cs.Function("f", [x, u], [cs.DM(Ad) @ x + cs.DM(Bd) @ u, cs.sum1(x)])
 
         aekf = AugmentedExtendedKalmanFilter(f, np.eye(2), du_index=[0], dy_index=[0])
 
@@ -1425,9 +1412,7 @@ class TestMovingHorizonEstimator:
             "P0": np.eye(4) * 0.4,
         }
         aekf = AugmentedExtendedKalmanFilter(f, C, **shared)
-        mhe = MovingHorizonEstimator(
-            f, C, horizon=8, solver_opts=_EXACT_OPTS, **shared
-        )
+        mhe = MovingHorizonEstimator(f, C, horizon=8, solver_opts=_EXACT_OPTS, **shared)
 
         rng = np.random.default_rng(11)
         for k in range(8):
@@ -1572,12 +1557,8 @@ class TestMovingHorizonEstimator:
             "x0": [0.0],
             "P0": np.array([[0.5]]),
         }
-        tight = MovingHorizonEstimator(
-            f, C, horizon=3, R=np.array([[1e-4]]), **shared
-        )
-        loose = MovingHorizonEstimator(
-            f, C, horizon=3, R=np.array([[1e2]]), **shared
-        )
+        tight = MovingHorizonEstimator(f, C, horizon=3, R=np.array([[1e-4]]), **shared)
+        loose = MovingHorizonEstimator(f, C, horizon=3, R=np.array([[1e2]]), **shared)
 
         y = 1.0
         for _ in range(6):
@@ -1774,9 +1755,7 @@ class TestMovingHorizonEstimator:
         Bd = np.array([[0.0], [0.1]])
         f = _make_linear_f(Ad, Bd)
 
-        mhe = MovingHorizonEstimator(
-            f, np.eye(2), horizon=2, du_index=[], dy_index=[]
-        )
+        mhe = MovingHorizonEstimator(f, np.eye(2), horizon=2, du_index=[], dy_index=[])
         assert mhe.detectability_report() == {
             "n_bias": 0,
             "max_bias_states": 2,
@@ -2012,9 +1991,7 @@ class TestMovingHorizonEstimator:
             MovingHorizonEstimator(f, C, horizon=2, Q_x=np.zeros((1, 1)))
 
         with pytest.raises(ValueError, match="Q_dy must be positive definite"):
-            MovingHorizonEstimator(
-                f, C, horizon=2, dy_index=[0], Q_dy=np.zeros((1, 1))
-            )
+            MovingHorizonEstimator(f, C, horizon=2, dy_index=[0], Q_dy=np.zeros((1, 1)))
 
         # the same tuning is perfectly legal on the filter
         AugmentedExtendedKalmanFilter(f, C, Q_x=np.zeros((1, 1)))
@@ -2033,9 +2010,7 @@ class TestMovingHorizonEstimator:
         Bd = np.array([[0.0], [0.2]])
         f = _make_linear_f(Ad, Bd)
         with pytest.warns(UserWarning, match="ill-conditioned"):
-            MovingHorizonEstimator(
-                f, np.eye(2), horizon=2, Q_x=np.diag([1.0, 1e-12])
-            )
+            MovingHorizonEstimator(f, np.eye(2), horizon=2, Q_x=np.diag([1.0, 1e-12]))
 
     @pytest.mark.parametrize("bad", [0, -1, 2.5, "3"])
     def test_horizon_must_be_positive(self, bad):

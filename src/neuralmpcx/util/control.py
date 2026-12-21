@@ -563,9 +563,7 @@ def mimo_tf2ss(
         eigs = np.linalg.eigvals(A_cont)
         if np.all(eigs.real < 0):
             try:
-                A_cont, B_cont, C_cont = _balanced_realization(
-                    A_cont, B_cont, C_cont
-                )
+                A_cont, B_cont, C_cont = _balanced_realization(A_cont, B_cont, C_cont)
             except np.linalg.LinAlgError:
                 warnings.warn(
                     "Balanced realization failed (Gramians not positive definite). "

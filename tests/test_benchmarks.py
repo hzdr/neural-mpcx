@@ -43,10 +43,10 @@ from bench import config as bconfig  # noqa: E402
 from bench import metrics as bmetrics  # noqa: E402
 from bench import seeds as bseeds  # noqa: E402
 
-
 # --------------------------------------------------------------------------
 # Common random numbers
 # --------------------------------------------------------------------------
+
 
 def test_noise_seed_depends_only_on_benchmark_and_replicate():
     """The whole paired design rests on this: the seed ignores swept factors."""
@@ -92,8 +92,9 @@ def test_identical_noise_realisation_across_sigma(benchmark):
         cfg = module.RunConfig(use_meas_noise=True, noise_sigma_pct=sigma, seed=seed)
         env = _make_env(module, benchmark, cfg)
         env.reset(seed=seed)
-        return np.array([env.np_random.standard_normal((env.nx, 1)).ravel()
-                         for _ in range(12)])
+        return np.array(
+            [env.np_random.standard_normal((env.nx, 1)).ravel() for _ in range(12)]
+        )
 
     assert np.array_equal(draw(0.0), draw(5.0)), (
         "the RNG stream must advance identically at every sigma; the plants "
@@ -128,8 +129,7 @@ def test_measurement_noise_never_reaches_the_plant_state(benchmark):
 def _load_plant_module(benchmark):
     pytest.importorskip("torch")
     example_dir = ROOT / (
-        "examples/CSTR" if benchmark == "cstr"
-        else "examples/Cascaded_Two_Tank_System"
+        "examples/CSTR" if benchmark == "cstr" else "examples/Cascaded_Two_Tank_System"
     )
     if str(example_dir) not in sys.path:
         sys.path.insert(0, str(example_dir))
@@ -158,6 +158,7 @@ def test_zero_noise_runs_are_bit_identical():
 # Failure detection
 # --------------------------------------------------------------------------
 
+
 def test_failed_solves_are_detected_and_predictions_nulled():
     """A failed solve must be counted, and must not leave a stale prediction.
 
@@ -181,13 +182,18 @@ def test_failed_solves_are_detected_and_predictions_nulled():
     assert result["n_failed_solves"] > 0, "an infeasible problem must be counted"
     failed = ~result["solve_ok"]
     preds = np.atleast_2d(result["X_pred"])
-    assert np.isnan(preds[failed]).all(), (
-        "predictions from a failed step must be NaN, not a stale repeat"
-    )
+    assert np.isnan(
+        preds[failed]
+    ).all(), "predictions from a failed step must be NaN, not a stale repeat"
 
     spec = bconfig.finalize_spec(
-        {**bconfig.DEFAULTS["cstr"], "experiment": "t", "case": "t",
-         "benchmark": "cstr", "num_iter": 3}
+        {
+            **bconfig.DEFAULTS["cstr"],
+            "experiment": "t",
+            "case": "t",
+            "benchmark": "cstr",
+            "num_iter": 3,
+        }
     )
     from bench import adapters as badapters
 
@@ -200,9 +206,14 @@ def test_failed_solves_are_detected_and_predictions_nulled():
 # Configuration expansion
 # --------------------------------------------------------------------------
 
+
 def test_run_id_is_stable_and_specification_sensitive():
-    base = {**bconfig.DEFAULTS["cts"], "experiment": "t", "case": "t",
-            "benchmark": "cts"}
+    base = {
+        **bconfig.DEFAULTS["cts"],
+        "experiment": "t",
+        "case": "t",
+        "benchmark": "cts",
+    }
     first = bconfig.finalize_spec(dict(base))["run_id"]
     again = bconfig.finalize_spec(dict(base))["run_id"]
     assert first == again
@@ -213,7 +224,9 @@ def test_run_id_is_stable_and_specification_sensitive():
 def test_unknown_parameter_in_a_config_is_rejected():
     """A typo in a JSON table must fail loudly, not silently use the default."""
     exp = bconfig.Experiment(
-        id="bad", name="bad", benchmarks=["cstr"],
+        id="bad",
+        name="bad",
+        benchmarks=["cstr"],
         cases=[{"case": "c", "sweep": {"nocontext": [1, 2]}}],
     )
     with pytest.raises(ValueError, match="unknown parameter"):
@@ -223,9 +236,16 @@ def test_unknown_parameter_in_a_config_is_rejected():
 def test_noise_sigma_on_the_physics_nmpc_is_rejected():
     """The NMPC ignores noise_sigma_pct; a noisy sweep must not run it clean."""
     exp = bconfig.Experiment(
-        id="bad", name="bad", benchmarks=["cstr"],
-        cases=[{"case": "c", "set": {"controller": "nmpc", "use_meas_noise": True},
-                "sweep": {"noise_sigma_pct": [0, 1]}}],
+        id="bad",
+        name="bad",
+        benchmarks=["cstr"],
+        cases=[
+            {
+                "case": "c",
+                "set": {"controller": "nmpc", "use_meas_noise": True},
+                "sweep": {"noise_sigma_pct": [0, 1]},
+            }
+        ],
     )
     with pytest.raises(ValueError, match="noise_sigma_pct"):
         bconfig.expand(exp)
@@ -238,12 +258,14 @@ def test_true_iae_falls_back_only_for_noise_free_rows():
 
     from bench import store as bstore
 
-    metrics = pd.DataFrame({
-        "benchmark": ["cstr", "cstr", "cstr"],
-        "use_meas_noise": [False, True, True],
-        "iae_tracked": [2.0, 4.0, 6.0],
-        "iae_tracked_true": [np.nan, np.nan, 3.0],
-    })
+    metrics = pd.DataFrame(
+        {
+            "benchmark": ["cstr", "cstr", "cstr"],
+            "use_meas_noise": [False, True, True],
+            "iae_tracked": [2.0, 4.0, 6.0],
+            "iae_tracked_true": [np.nan, np.nan, 3.0],
+        }
+    )
     out = bstore.attach_normalized_iae(metrics, {"cstr": {"iae_tracked": 2.0}})
     assert out["iae_norm_true"].iloc[0] == 1.0
     assert np.isnan(out["iae_norm_true"].iloc[1])
@@ -272,18 +294,24 @@ def test_checkpoints_named_by_the_configs_exist():
                 module = _load_plant_module(spec["benchmark"])
                 cfg_cls = module.RunConfig
                 accepted = set(cfg_cls.__dataclass_fields__)
-                cfg = cfg_cls(**{k: v for k, v in spec.items()
-                                 if k in accepted and v is not None})
-                sub = ("CSTR" if bench.key == "cstr"
-                       else "Cascaded_Two_Tank_System")
-                path = (ROOT / "examples" / sub / "models"
-                        / f"{cfg.resolved_model_name()}.pt")
+                cfg = cfg_cls(
+                    **{k: v for k, v in spec.items() if k in accepted and v is not None}
+                )
+                sub = "CSTR" if bench.key == "cstr" else "Cascaded_Two_Tank_System"
+                path = (
+                    ROOT
+                    / "examples"
+                    / sub
+                    / "models"
+                    / f"{cfg.resolved_model_name()}.pt"
+                )
                 assert path.exists(), f"{exp.id}: missing checkpoint {path}"
 
 
 # --------------------------------------------------------------------------
 # Metrics
 # --------------------------------------------------------------------------
+
 
 def test_failed_runs_are_ranked_worst_not_dropped():
     """A non-finite metric must still count toward the sample and the median."""
@@ -303,15 +331,17 @@ def test_reached_band_final_versus_all_segments():
     tracked = np.concatenate([np.full(10, 9.0), np.full(10, 5.0)])
     setpoints, timestamps = [2.0, 5.0], [0, 10]
     assert bmetrics.reached_band(tracked, setpoints, timestamps) is True
-    assert bmetrics.reached_band(
-        tracked, setpoints, timestamps, all_segments=True
-    ) is False
+    assert (
+        bmetrics.reached_band(tracked, setpoints, timestamps, all_segments=True)
+        is False
+    )
 
 
 def test_violations_are_dimensionless_and_counted():
     x = np.array([[0.0, 5.0], [12.0, 5.0]])
-    out = bmetrics.violations(x, lower=[0.0, 0.0], upper=[10.0, 10.0],
-                              ranges=[10.0, 10.0])
+    out = bmetrics.violations(
+        x, lower=[0.0, 0.0], upper=[10.0, 10.0], ranges=[10.0, 10.0]
+    )
     assert out["n_violations"] == 1
     assert out["violation_rate"] == 0.5
     assert out["worst_violation"] == pytest.approx(0.2)

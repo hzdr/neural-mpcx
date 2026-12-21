@@ -59,8 +59,7 @@ def test_readme_exists():
 
 def test_title_and_banner():
     lines = [
-        line.strip()
-        for line in README_PATH.read_text(encoding="utf-8").splitlines()
+        line.strip() for line in README_PATH.read_text(encoding="utf-8").splitlines()
     ]
     non_empty = [line for line in lines if line]
 
@@ -151,9 +150,7 @@ def test_section_order_and_required_sections():
 
     # Check required headings exist
     for req in required_order:
-        assert (
-            req in headings
-        ), f"Required section '## {req}' is missing from README.md"
+        assert req in headings, f"Required section '## {req}' is missing from README.md"
 
     # Verify relative order of required sections
     positions = [headings.index(req) for req in required_order]
@@ -221,6 +218,7 @@ def test_no_broken_local_file_links():
         assert (
             resolved.exists()
         ), f"Broken file link: [{text}]({path}) -> {resolved} not found."
+
 
 if __name__ == "__main__":
     import sys

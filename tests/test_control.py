@@ -325,8 +325,14 @@ class TestBalancedRealization:
         from scipy.signal import dlsim
 
         G = {
-            (0, 0): [TransferFunctionTerm(gain=-0.58, delay=41.0, time_constants=[83.0])],
-            (0, 1): [TransferFunctionTerm(gain=0.97, delay=40.0, time_constants=[125.0, 195.0])],
+            (0, 0): [
+                TransferFunctionTerm(gain=-0.58, delay=41.0, time_constants=[83.0])
+            ],
+            (0, 1): [
+                TransferFunctionTerm(
+                    gain=0.97, delay=40.0, time_constants=[125.0, 195.0]
+                )
+            ],
             (1, 0): [TransferFunctionTerm(gain=0.62, time_constants=[123.0])],
             (1, 1): [TransferFunctionTerm(gain=-1.75, time_constants=[118.0])],
         }
@@ -351,10 +357,16 @@ class TestBalancedRealization:
     def test_balanced_improves_condition_number(self):
         """Balancing does not worsen the condition number of Ad."""
         G = {
-            (0, 0): [TransferFunctionTerm(gain=-0.58, delay=41.0, time_constants=[83.0])],
+            (0, 0): [
+                TransferFunctionTerm(gain=-0.58, delay=41.0, time_constants=[83.0])
+            ],
             (1, 0): [TransferFunctionTerm(gain=0.62, time_constants=[123.0])],
             (0, 1): [TransferFunctionTerm(gain=-1.75, time_constants=[118.0])],
-            (1, 1): [TransferFunctionTerm(gain=0.97, delay=40.0, time_constants=[125.0, 195.0])],
+            (1, 1): [
+                TransferFunctionTerm(
+                    gain=0.97, delay=40.0, time_constants=[125.0, 195.0]
+                )
+            ],
         }
         ss_bal = mimo_tf2ss(G, ny=2, nu=2, Ts=30.0, balanced=True)
         ss_nobal = mimo_tf2ss(G, ny=2, nu=2, Ts=30.0, balanced=False)
@@ -363,7 +375,11 @@ class TestBalancedRealization:
     def test_balanced_with_integrator_warns(self):
         """An integrator warns about marginally stable modes and still realizes."""
         G = {
-            (0, 0): [TransferFunctionTerm(gain=0.001, delay=30.0, time_constants=[150.0], has_integrator=True)],
+            (0, 0): [
+                TransferFunctionTerm(
+                    gain=0.001, delay=30.0, time_constants=[150.0], has_integrator=True
+                )
+            ],
         }
         with pytest.warns(UserWarning, match="marginally stable or unstable modes"):
             ss = mimo_tf2ss(G, ny=1, nu=1, Ts=30.0, balanced=True)

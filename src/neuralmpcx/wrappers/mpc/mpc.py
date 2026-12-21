@@ -301,6 +301,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
         self._lstm_hidden: int = 0
         self._h0_nlp_param: Optional[SymType] = None
         self._c0_nlp_param: Optional[SymType] = None
+        self._shift_warmstart: bool = False
 
     @property
     def prediction_horizon(self) -> int:
@@ -336,7 +337,6 @@ class Mpc(NonRetroactiveWrapper[SymType]):
     def first_actions(self) -> dict[str, SymType]:
         """Gets the first effective (along the prediction horizon) actions of the controller."""
         return {n: a[:, 0] for n, a in self._actions.items()}
-
 
     @property
     def ns(self) -> int:
@@ -478,8 +478,8 @@ class Mpc(NonRetroactiveWrapper[SymType]):
                 if self._neural:
                     pass  # column 0 is a genuine prediction; keep its bounds
                 else:
-                    lb[:, : 1] = -np.inf
-                    ub[:, : 1] = +np.inf
+                    lb[:, :1] = -np.inf
+                    ub[:, :1] = +np.inf
             if not bound_terminal:
                 lb[:, -1] = -np.inf
                 ub[:, -1] = +np.inf
@@ -487,7 +487,9 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             # create state variable and initial state constraint
             x = self.nlp.variable(name, shape, lb, ub)[0]
             x0 = self.nlp.parameter(x0_name, (size, 1))
-            if not self._neural: #Only conventional state-space MPC needs this constraint
+            if (
+                not self._neural
+            ):  # Only conventional state-space MPC needs this constraint
                 self.nlp.constraint(x0_name, x[:, 0], "==", x0)
         else:
             if np.any(lb != -np.inf) or np.any(ub != +np.inf):
@@ -614,6 +616,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
         ] = "last-successful",
         use_last_action_on_fail: bool = False,
         n_warmup: int = 1,
+        shift_warmstart: bool = False,
     ) -> None:
         """
         Build and register a CasADi dynamics function from a neural wrapper.
@@ -660,6 +663,8 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             window (seeded with the previous solve's `(h, c)`). After warmup,
             the buffers are advanced one teacher-forced step per solve using
             the latest measured `(u, y)`.
+        shift_warmstart : bool, optional
+            Shift the previous primal trajectory one step before reuse. Default False.
 
         What it handles
         ---------------
@@ -821,7 +826,10 @@ class Mpc(NonRetroactiveWrapper[SymType]):
 
         F = cs.Function(name, in_args, [y_norm], in_names, ["y_next"], casadi_opts)
         self.set_dynamics(
-            F, warmstart=warmstart, use_last_action_on_fail=use_last_action_on_fail
+            F,
+            warmstart=warmstart,
+            use_last_action_on_fail=use_last_action_on_fail,
+            shift_warmstart=shift_warmstart,
         )
 
     def set_dynamics(
@@ -836,6 +844,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             Literal["last", "last-successful"], WarmStartStrategy
         ] = "last-successful",
         use_last_action_on_fail: bool = False,
+        shift_warmstart: bool = False,
     ) -> None:
         """Sets the dynamics of the controller's prediction model and creates the
         dynamics constraints.
@@ -852,6 +861,8 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             of inputs must be manually specified via this argument.
         n_out : int, optional
             Same as above, for outputs.
+        shift_warmstart : bool, optional
+            Shift the previous primal trajectory one step before reuse. Default False.
 
         Raises
         ------
@@ -900,6 +911,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
                 self._singleshooting_dynamics(F, n_in, n_out)
         self._dynamics = F
         self._last_action_on_fail = use_last_action_on_fail
+        self._shift_warmstart = bool(shift_warmstart)
         self._last_solution: Optional[Solution[SymType]] = None
         self._last_action: Optional[cs.DM] = None
         # a full strategy (structured/random multistart points) must survive;
@@ -925,6 +937,9 @@ class Mpc(NonRetroactiveWrapper[SymType]):
         dynamic_pars: Union[None, dict[str, npt.ArrayLike]] = None,
         disturbance_context: npt.ArrayLike = None,
         disturbance: npt.ArrayLike = None,
+        lam_x0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
+        lam_g0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
+        shift_warmstart: Optional[bool] = None,
     ) -> cs.DM:
         """
         Solve the agent's MPC and return the first control move.
@@ -1031,6 +1046,15 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             supply the trajectory yourself via `dynamic_pars[<name>]`, which also
             overrides the hold-constant default. Ignored in neural mode (use
             `disturbance_context` there).
+        lam_x0, lam_g0 : array_like or casadi.DM, optional
+            Initial bound and constraint multipliers. A single-start solve that
+            warm-starts from the previous solution also reuses its multipliers
+            when they are finite and match in size.
+        shift_warmstart : bool, optional
+            Overrides the dynamics setting for this solve. Shifts state, slack
+            and horizon-sized auxiliary columns one step left and repeats the
+            last column. Actions shift only when ``input_spacing`` is 1. Duals
+            do not shift.
 
         Returns
         -------
@@ -1074,7 +1098,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             # First parameters use only the most recent  measurement;
             # the full `_n_context` window feeds the numeric h/c warmup below.
             selected_states_contexts = state_context[
-                -1 :, state_indices
+                -1:, state_indices
             ]  # Shape: (len(state_indices), 1)
 
             if (
@@ -1096,7 +1120,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
                 )
             x0_dict = dict(zip(mpcstates.keys(), states))
 
-            _action_context = np.array(action_context)[-1 :].copy()
+            _action_context = np.array(action_context)[-1:].copy()
 
             if _action_context.shape[1] == 1:  # Case: Lists with single elements
                 _action_context = _action_context.flatten()[
@@ -1223,7 +1247,9 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             if self._disturbances and disturbance is not None:
                 d_meas = np.asarray(disturbance, dtype=float)
                 if d_meas.ndim == 1:
-                    d_meas = d_meas[np.newaxis, :]  # (nd,) -> (1, nd) single measurement
+                    d_meas = d_meas[
+                        np.newaxis, :
+                    ]  # (nd,) -> (1, nd) single measurement
                 additional_pars.update(self._holdconstant_disturbance_pars(d_meas))
 
         if input_bias is not None:
@@ -1234,16 +1260,36 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             else:
                 raise ValueError("input_bias should be (nu,1).")
 
-        pars = self._get_tuning_parameters()
-        if pars is None:
-            pars = {}
+        base_pars = self._get_tuning_parameters()
+        pars = dict(base_pars) if base_pars is not None else {}
         pars.update(additional_pars)
 
         if dynamic_pars is not None:
             pars.update(dynamic_pars)
 
-        if vals0 is None and self._last_solution is not None:
-            vals0 = self._last_solution.vals
+        use_last = vals0 is None and self._last_solution is not None
+        use_shift = (
+            self._shift_warmstart if shift_warmstart is None else bool(shift_warmstart)
+        )
+        if use_last:
+            last_sol = self._last_solution
+            assert last_sol is not None
+            vals0 = (
+                self._shift_warmstart_vals(last_sol.vals)
+                if use_shift
+                else last_sol.vals
+            )
+            if not self.is_multi:
+                if lam_x0 is None and last_sol.lam_x is not None:
+                    lx = last_sol.lam_x
+                    if lx.numel() == self.nx and np.all(np.isfinite(lx.full())):
+                        lam_x0 = lx
+                if lam_g0 is None and last_sol.lam_g is not None:
+                    lg = last_sol.lam_g
+                    if lg.numel() == self.ng + self.nh and np.all(
+                        np.isfinite(lg.full())
+                    ):
+                        lam_g0 = lg
 
         # use the warmstart strategy to generate multiple initial points for the NLP if
         # the NLP supports multi and `vals0` is not already an iterable of dict
@@ -1259,7 +1305,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
                 more_vals0s = chain((vals0,), more_vals0s)
             vals0 = more_vals0s
 
-        sol = self.solve(pars, vals0)
+        sol = self.solve(pars, vals0, lam_x0=lam_x0, lam_g0=lam_g0)
 
         if store_solution and (self._warmstart.store_always or sol.success):
             self._last_solution = sol
@@ -1356,9 +1402,7 @@ class Mpc(NonRetroactiveWrapper[SymType]):
             args_at = args_at + (D,)
 
         xs_next = F(*args_at)
-        self.constraint(
-            "dyn", xs_next[:, :], "==", X[:, :]
-        )
+        self.constraint("dyn", xs_next[:, :], "==", X[:, :])
 
     def _singleshooting_dynamics(self, F: cs.Function, n_in: int, n_out: int) -> None:
         """Creates state trajectory by iterative forward simulation from x0.
@@ -1404,6 +1448,35 @@ class Mpc(NonRetroactiveWrapper[SymType]):
         cumsizes = np.cumsum([0] + [s.shape[0] for s in self._initial_states.values()])
         self._states = dict(zip(self._states.keys(), cs.vertsplit(X, cumsizes)))
 
+    def _shift_warmstart_vals(
+        self, vals: dict[str, cs.DM]
+    ) -> dict[str, Union[cs.DM, np.ndarray]]:
+        """Copy ``vals``, shift horizon columns left by one, repeat the last column."""
+        horizon_cols = {
+            self._prediction_horizon - 1,
+            self._prediction_horizon,
+            self._prediction_horizon + 1,
+        }
+        shifted: dict[str, Union[cs.DM, np.ndarray]] = {}
+        for name, val in vals.items():
+            arr = val.full() if isinstance(val, cs.DM) else np.asarray(val, dtype=float)
+            if arr.ndim != 2 or arr.shape[1] <= 1:
+                shifted[name] = val
+                continue
+            if name in self._actions:
+                should_shift = self._input_spacing == 1
+            elif name in self._states or name in self._slacks:
+                should_shift = True
+            else:
+                should_shift = arr.shape[1] in horizon_cols
+            if should_shift:
+                out = np.empty_like(arr)
+                out[:, :-1] = arr[:, 1:]
+                out[:, -1] = arr[:, -1]
+                shifted[name] = out
+            else:
+                shifted[name] = val
+        return shifted
 
     def _get_tuning_parameters(self) -> Optional[dict[str, npt.ArrayLike]]:
         """Internal utility to retrieve parameters of the MPC in order to solve it."""

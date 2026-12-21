@@ -31,7 +31,6 @@ torch = pytest.importorskip("torch")
 
 from neuralmpcx.neural import CasadiLSTM  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # CTS model config: n_inputs=1 (pump voltage), hidden_size=8, proj_size=1
 # LSTM core sees n_inputs=1, h_out=1 (proj_size=1)
@@ -67,8 +66,11 @@ class TestCasadiLSTMConstruction:
     def test_dimensions(self):
         """The constructor derives output_size, sequence_length and h_out."""
         model = CasadiLSTM(
-            n_context=2, n_inputs=1, hidden_size=8,
-            horizon=5, proj_size=1,
+            n_context=2,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=5,
+            proj_size=1,
         )
         assert model.output_size == 1
         assert model.sequence_length == 5  # horizon (5), no anchor column
@@ -81,8 +83,11 @@ class TestCasadiLSTMWeightLoading:
     def test_load_state_dict_cts(self, cts_state_dict):
         """Loading CTS model produces correct weight shapes."""
         model = CasadiLSTM(
-            n_context=2, n_inputs=1, hidden_size=8,
-            horizon=5, proj_size=1,
+            n_context=2,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=5,
+            proj_size=1,
         )
         model.load_state_dict(cts_state_dict)
 
@@ -90,15 +95,18 @@ class TestCasadiLSTMWeightLoading:
         assert core.W_ih_val[0] is not None
         assert core.W_ih_val[0].shape == (32, 1)  # 4*8 x n_inputs
         assert core.W_hh_val[0].shape == (32, 1)  # 4*8 x h_out (proj_size=1)
-        assert core.W_hr_val[0].shape == (1, 8)   # proj_size x hidden_size
+        assert core.W_hr_val[0].shape == (1, 8)  # proj_size x hidden_size
 
 
 class TestCasadiLSTMForward:
     def test_forward_deterministic(self, cts_state_dict):
         """Same input produces identical output on repeated calls."""
         model = CasadiLSTM(
-            n_context=0, n_inputs=1, hidden_size=8,
-            horizon=5, proj_size=1,
+            n_context=0,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=5,
+            proj_size=1,
         )
         model.load_state_dict(cts_state_dict)
 
@@ -122,8 +130,11 @@ class TestCasadiLSTMForward:
 
         # --- PyTorch reference ---
         pt_lstm = torch.nn.LSTM(
-            input_size=n_inputs, hidden_size=hidden_size,
-            num_layers=1, batch_first=True, proj_size=proj_size,
+            input_size=n_inputs,
+            hidden_size=hidden_size,
+            num_layers=1,
+            batch_first=True,
+            proj_size=proj_size,
         )
 
         # Load weights (strip 'model.' prefix)
@@ -147,8 +158,11 @@ class TestCasadiLSTMForward:
 
         # --- CasADi ---
         core = CasadiLSTM(
-            n_context=0, n_inputs=n_inputs, hidden_size=hidden_size,
-            horizon=5, proj_size=proj_size,
+            n_context=0,
+            n_inputs=n_inputs,
+            hidden_size=hidden_size,
+            horizon=5,
+            proj_size=proj_size,
         )
         core.load_state_dict(cts_state_dict)
 
@@ -168,8 +182,11 @@ class TestCasadiLSTMStateful:
 
     def _build_model(self, state_dict, n_context=2, horizon=5):
         model = CasadiLSTM(
-            n_context=n_context, n_inputs=1, hidden_size=8,
-            horizon=horizon, proj_size=1,
+            n_context=n_context,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=horizon,
+            proj_size=1,
         )
         model.load_state_dict(state_dict)
         return model
@@ -186,8 +203,11 @@ class TestCasadiLSTMStateful:
 
         # PyTorch reference: single step from zero states
         pt_lstm = torch.nn.LSTM(
-            input_size=1, hidden_size=8, num_layers=1,
-            batch_first=True, proj_size=1,
+            input_size=1,
+            hidden_size=8,
+            num_layers=1,
+            batch_first=True,
+            proj_size=1,
         )
         pt_sd = {k.replace("model.", ""): v for k, v in cts_state_dict.items()}
         pt_lstm.load_state_dict(pt_sd)
@@ -198,21 +218,18 @@ class TestCasadiLSTMStateful:
                 (torch.zeros(1, 1, 1), torch.zeros(1, 1, 8)),
             )
 
-        npt.assert_allclose(
-            np.array(y_sf).ravel(), pt_out.numpy().ravel(), atol=1e-5
-        )
-        npt.assert_allclose(
-            np.array(h_sf[0]).ravel(), pt_hn.numpy().ravel(), atol=1e-5
-        )
-        npt.assert_allclose(
-            np.array(c_sf[0]).ravel(), pt_cn.numpy().ravel(), atol=1e-5
-        )
+        npt.assert_allclose(np.array(y_sf).ravel(), pt_out.numpy().ravel(), atol=1e-5)
+        npt.assert_allclose(np.array(h_sf[0]).ravel(), pt_hn.numpy().ravel(), atol=1e-5)
+        npt.assert_allclose(np.array(c_sf[0]).ravel(), pt_cn.numpy().ravel(), atol=1e-5)
 
     def test_context_window_updates_hidden_state(self, cts_state_dict):
         """Different context windows produce different hidden states."""
         core_model = CasadiLSTM(
-            n_context=0, n_inputs=1, hidden_size=8,
-            horizon=2, proj_size=1,
+            n_context=0,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=2,
+            proj_size=1,
         )
         core_model.load_state_dict(cts_state_dict)
 
@@ -226,8 +243,9 @@ class TestCasadiLSTMStateful:
 
         hn1_np = np.array(hn1[0]).flatten()
         hn2_np = np.array(hn2[0]).flatten()
-        assert not np.allclose(hn1_np, hn2_np), \
-            "Different inputs should produce different hidden states"
+        assert not np.allclose(
+            hn1_np, hn2_np
+        ), "Different inputs should produce different hidden states"
 
     def test_estimate_numeric_produces_finite_state(self, cts_state_dict):
         """estimate_numeric returns finite h/c with correct per-layer shapes."""
@@ -240,7 +258,9 @@ class TestCasadiLSTMStateful:
         assert isinstance(h, list) and len(h) == model.num_layers
         assert h[0].shape == (1, 1)
         assert c[0].shape == (8, 1)
-        assert np.all(np.isfinite(np.array(h[0]))) and np.all(np.isfinite(np.array(c[0])))
+        assert np.all(np.isfinite(np.array(h[0]))) and np.all(
+            np.isfinite(np.array(c[0]))
+        )
 
     def test_estimate_numeric_seed_changes_output(self, cts_state_dict):
         """Different seed for (h, c) yields a different post-warmup state."""
@@ -250,7 +270,8 @@ class TestCasadiLSTMStateful:
 
         h_z, c_z = model.estimate_numeric(u_ctx, y_ctx)
         h_nz, c_nz = model.estimate_numeric(
-            u_ctx, y_ctx,
+            u_ctx,
+            y_ctx,
             h_seed=[np.ones((1, 1)) * 0.2],
             c_seed=[np.ones((8, 1)) * 0.1],
         )
@@ -302,13 +323,17 @@ class TestCasadiLSTMDisturbances:
     def test_core_width_includes_disturbances(self):
         """n_disturbances widens the core input to nu + nd (controls + disturbances)."""
         model = CasadiLSTM(
-            n_context=2, n_inputs=2, hidden_size=8,
-            horizon=5, proj_size=1, n_disturbances=1,
+            n_context=2,
+            n_inputs=2,
+            hidden_size=8,
+            horizon=5,
+            proj_size=1,
+            n_disturbances=1,
         )
-        assert model.n_inputs == 2          # controls only (backward compatible)
+        assert model.n_inputs == 2  # controls only (backward compatible)
         assert model.n_disturbances == 1
         assert model.n_core_inputs == 3
-        assert model._core.n_inputs == 3    # core consumes [u, d]
+        assert model._core.n_inputs == 3  # core consumes [u, d]
 
     def test_forward_matches_combined_input_model(self, make_lstm_state_dict):
         """forward(u, d) with [u,d] layout equals a plain (nu+nd)-input rollout."""
@@ -318,14 +343,21 @@ class TestCasadiLSTMDisturbances:
 
         # Model A: explicit disturbance channel (core width nu+nd via [u, d]).
         model_d = CasadiLSTM(
-            n_context=0, n_inputs=nu, hidden_size=hidden,
-            horizon=N, proj_size=proj, n_disturbances=nd,
+            n_context=0,
+            n_inputs=nu,
+            hidden_size=hidden,
+            horizon=N,
+            proj_size=proj,
+            n_disturbances=nd,
         )
         model_d.load_state_dict(sd)
         # Model B: same weights, all channels treated as "controls".
         model_full = CasadiLSTM(
-            n_context=0, n_inputs=nu + nd, hidden_size=hidden,
-            horizon=N, proj_size=proj,
+            n_context=0,
+            n_inputs=nu + nd,
+            hidden_size=hidden,
+            horizon=N,
+            proj_size=proj,
         )
         model_full.load_state_dict(sd)
 
@@ -336,27 +368,34 @@ class TestCasadiLSTMDisturbances:
         c0 = [cs.DM(np.zeros((hidden, 1)))]
 
         y_d = np.array(model_d.forward(cs.DM(u), h0=h0, c0=c0, d=cs.DM(d)))
-        y_full = np.array(
-            model_full.forward(cs.DM(np.vstack([u, d])), h0=h0, c0=c0)
-        )
+        y_full = np.array(model_full.forward(cs.DM(np.vstack([u, d])), h0=h0, c0=c0))
         npt.assert_allclose(y_d, y_full, atol=1e-9)
 
     def test_forward_requires_d_when_disturbances(self, make_lstm_state_dict):
         """forward raises a clear error if d is omitted but n_disturbances > 0."""
         sd = make_lstm_state_dict(2, 8, proj_size=1, seed=1)
         model = CasadiLSTM(
-            n_context=0, n_inputs=1, hidden_size=8,
-            horizon=3, proj_size=1, n_disturbances=1,
+            n_context=0,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=3,
+            proj_size=1,
+            n_disturbances=1,
         )
         model.load_state_dict(sd)
         with pytest.raises(ValueError, match="requires `d`"):
-            model.forward(cs.MX.sym("u", 1, 3), h0=[cs.MX.sym("h", 1)],
-                          c0=[cs.MX.sym("c", 8)])
+            model.forward(
+                cs.MX.sym("u", 1, 3), h0=[cs.MX.sym("h", 1)], c0=[cs.MX.sym("c", 8)]
+            )
 
     def test_n_disturbances_zero_is_noop(self, cts_state_dict):
         """n_disturbances=0 leaves the control-only forward path unchanged."""
         m0 = CasadiLSTM(
-            n_context=0, n_inputs=1, hidden_size=8, horizon=4, proj_size=1,
+            n_context=0,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=4,
+            proj_size=1,
         )
         m0.load_state_dict(cts_state_dict)
         assert m0.n_disturbances == 0
@@ -373,17 +412,23 @@ class TestCasadiLSTMDisturbances:
         """estimate_numeric/step_numeric accept d_ctx/d_step and stay finite."""
         sd = make_lstm_state_dict(3, 8, proj_size=1, seed=2)
         model = CasadiLSTM(
-            n_context=2, n_inputs=2, hidden_size=8,
-            horizon=5, proj_size=1, n_disturbances=1,
+            n_context=2,
+            n_inputs=2,
+            hidden_size=8,
+            horizon=5,
+            proj_size=1,
+            n_disturbances=1,
         )
         model.load_state_dict(sd)
         rng = np.random.default_rng(0)
-        u_ctx = rng.standard_normal((2, 2))   # (n_steps, nu)
-        y_ctx = rng.standard_normal((2, 1))   # (n_steps, h_out)
-        d_ctx = rng.standard_normal((2, 1))   # (n_steps, nd)
+        u_ctx = rng.standard_normal((2, 2))  # (n_steps, nu)
+        y_ctx = rng.standard_normal((2, 1))  # (n_steps, h_out)
+        d_ctx = rng.standard_normal((2, 1))  # (n_steps, nd)
 
         h, c = model.estimate_numeric(u_ctx, y_ctx, d_ctx=d_ctx)
-        assert np.all(np.isfinite(np.array(h[0]))) and np.all(np.isfinite(np.array(c[0])))
+        assert np.all(np.isfinite(np.array(h[0]))) and np.all(
+            np.isfinite(np.array(c[0]))
+        )
 
         h2, c2 = model.step_numeric(u_ctx[-1], y_ctx[-1], h, c, d_step=d_ctx[-1])
         assert np.all(np.isfinite(np.array(c2[0])))
@@ -398,8 +443,12 @@ class TestCasadiLSTMDisturbances:
         """A different disturbance trajectory changes the predicted output."""
         sd = make_lstm_state_dict(2, 8, proj_size=1, seed=4)
         model = CasadiLSTM(
-            n_context=0, n_inputs=1, hidden_size=8,
-            horizon=4, proj_size=1, n_disturbances=1,
+            n_context=0,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=4,
+            proj_size=1,
+            n_disturbances=1,
         )
         model.load_state_dict(sd)
         u = cs.DM(np.ones((1, 4)) * 0.5)

@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from typing import Any, Generic, TypeVar, Union
+from typing import Any, Generic, TypeVar, Union, cast
 
 import casadi as cs
 from numpy import typing as npt
@@ -73,16 +73,15 @@ class Wrapper(SupportsDeepcopyAndPickle, Generic[SymType]):
     ) -> Union[Solution[SymType], list[Solution[SymType]]]:
         # Similar logic to `MultiStartNlp.__call__`: call solve_multi only if either
         # pars or vals0 is an iterable; otherwise, run the single, base NLP
-        # (both are reached through `__getattr__`, hence the explicit annotation)
-        sol: Union[Solution[SymType], list[Solution[SymType]]]
+        # (both are reached through `__getattr__` and return Any, hence the cast)
         if not self.nlp.is_multi or (
             (pars is None or isinstance(pars, dict))
             and (vals0 is None or isinstance(vals0, dict))
         ):
-            sol = self.solve(pars, vals0)
+            sol = self.solve(pars, vals0, **kwargs)
         else:
             sol = self.solve_multi(pars, vals0, **kwargs)
-        return sol
+        return cast(Union[Solution[SymType], list[Solution[SymType]]], sol)
 
     def __str__(self) -> str:
         """Returns the wrapped NLP string."""

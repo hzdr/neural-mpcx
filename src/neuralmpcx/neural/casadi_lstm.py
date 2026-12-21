@@ -15,10 +15,48 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from itertools import count
+from typing import Optional
+
 import casadi as cs
 import numpy as np
-import torch
-from itertools import count
+
+
+def _to_float64_array(x) -> np.ndarray:
+    """Convert a tensor, CasADi DM, NumPy array, or sequence to a float64 ndarray
+    without importing PyTorch."""
+    if hasattr(x, "detach"):
+        x = x.detach()
+        if hasattr(x, "cpu"):
+            x = x.cpu()
+        if hasattr(x, "double"):
+            x = x.double()
+        if hasattr(x, "numpy"):
+            x = x.numpy()
+    elif isinstance(x, cs.DM):
+        return np.asarray(x.full(), dtype=np.float64)
+    return np.asarray(x, dtype=np.float64)
+
+
+def _expect_2d_dm(val, expected_shape: tuple[int, int], key_name: str) -> cs.DM:
+    arr = _to_float64_array(val)
+    if arr.ndim != 2 or arr.shape != expected_shape:
+        raise ValueError(
+            f"Weight '{key_name}' has shape {arr.shape}; expected {expected_shape}."
+        )
+    return cs.DM(arr)
+
+
+def _expect_bias_dm(val, expected_len: int, key_name: str) -> cs.DM:
+    arr = _to_float64_array(val)
+    if arr.ndim == 1 and arr.shape == (expected_len,):
+        arr = arr.reshape(expected_len, 1)
+    elif not (arr.ndim == 2 and arr.shape == (expected_len, 1)):
+        raise ValueError(
+            f"Bias '{key_name}' has shape {arr.shape}; "
+            f"expected ({expected_len},) or ({expected_len}, 1)."
+        )
+    return cs.DM(arr)
 
 
 class _CasadiLSTMCore:
@@ -63,12 +101,23 @@ class _CasadiLSTMCore:
         - Projection (if P>0): h_t = W_hr · (o ⊙ tanh(c_t)); else h_t = o ⊙ tanh(c_t).
         - Recurrent weights `W_hh` use the exposed hidden size `H_out` (P if >0 else H).
         """
+        if n_inputs < 1:
+            raise ValueError(f"n_inputs must be >= 1; got {n_inputs}.")
+        if hidden_size < 1:
+            raise ValueError(f"hidden_size must be >= 1; got {hidden_size}.")
+        if num_layers < 1:
+            raise ValueError(f"num_layers must be >= 1; got {num_layers}.")
+        if proj_size < 0 or proj_size >= hidden_size:
+            raise ValueError(
+                f"proj_size ({proj_size}) must satisfy 0 <= proj_size < hidden_size ({hidden_size})."
+            )
+
         self._uid = next(_CasadiLSTMCore._instance_counter)
         self.n_inputs = n_inputs
         self.hidden_size = hidden_size
         self.proj_size = proj_size
         self.num_layers = num_layers
-        self.bias = bias
+        self.bias = bool(bias)
 
         # Exposed dimension of h_t (PyTorch: proj_size=0 => h has dimension H)
         self.h_out = proj_size if proj_size > 0 else hidden_size
@@ -81,7 +130,7 @@ class _CasadiLSTMCore:
         self.W_hh = []
         self.b_ih = []
         self.b_hh = []
-        self.W_hr = []  # if P==0, identity is used in _lstm_layer_step
+        self.W_hr = []  # None when proj_size == 0
 
         for l in range(self.num_layers):
             in_dim = self.n_inputs if l == 0 else self.h_out
@@ -91,22 +140,23 @@ class _CasadiLSTMCore:
                 self.b_ih.append(cs.MX.sym(f"b_ih_l{l}", 4 * self.hidden_size))
                 self.b_hh.append(cs.MX.sym(f"b_hh_l{l}", 4 * self.hidden_size))
             else:
-                self.b_ih.append(cs.DM.zeros(4 * self.hidden_size))
-                self.b_hh.append(cs.DM.zeros(4 * self.hidden_size))
+                self.b_ih.append(None)
+                self.b_hh.append(None)
 
-            # projection (if P>0 we will have a symbol; otherwise, virtual identity)
+            # projection (symbol only when P > 0)
             if self.proj_size > 0:
                 self.W_hr.append(
                     cs.MX.sym(f"W_hr_l{l}", self.proj_size, self.hidden_size)
                 )
             else:
-                self.W_hr.append(None)  # signals "use HxH identity" in the step
+                self.W_hr.append(None)
 
-        self.W_ih_val = [None] * self.num_layers
-        self.W_hh_val = [None] * self.num_layers
-        self.b_ih_val = [None] * self.num_layers
-        self.b_hh_val = [None] * self.num_layers
-        self.W_hr_val = [None] * self.num_layers
+        self.W_ih_val: list[Optional[cs.DM]] = [None] * self.num_layers
+        self.W_hh_val: list[Optional[cs.DM]] = [None] * self.num_layers
+        self.b_ih_val: list[Optional[cs.DM]] = [None] * self.num_layers
+        self.b_hh_val: list[Optional[cs.DM]] = [None] * self.num_layers
+        self.W_hr_val: list[Optional[cs.DM]] = [None] * self.num_layers
+        self._weight_args: Optional[tuple[cs.DM, ...]] = None
 
         self._build_step_function_full()
 
@@ -115,7 +165,8 @@ class _CasadiLSTMCore:
 
         The function takes one (h0, c0) per layer and returns all updated
         per-layer (hN, cN), so that h/c can be persisted across MPC
-        iterations for arbitrary `num_layers`.
+        iterations for any `num_layers`. The inputs include only the symbolic
+        weights and biases that `bias` and `proj_size` enable.
         """
         h0_list = [
             cs.MX.sym(f"h0_l{l}_full", self.h_out, 1) for l in range(self.num_layers)
@@ -127,35 +178,28 @@ class _CasadiLSTMCore:
         h_list, c_list = self._lstm_step(self.U_step, h0_list, c0_list)
         Y = h_list[-1].T
 
-        W_ih_args = [w for w in self.W_ih]
-        W_hh_args = [w for w in self.W_hh]
-        b_ih_args = [b for b in self.b_ih]
-        b_hh_args = [b for b in self.b_hh]
-        W_hr_args = [
-            w if w is not None else cs.DM.eye(self.hidden_size) for w in self.W_hr
-        ]
-
-        self.lstm_step_func_full = cs.Function(
-            f"openlstm_casadi_step_full_{self._uid}",
-            [
-                self.U_step,
-                *h0_list,
-                *c0_list,
-                *W_ih_args,
-                *W_hh_args,
-                *b_ih_args,
-                *b_hh_args,
-                *W_hr_args,
-            ],
-            [Y, *h_list, *c_list],
+        in_syms = [self.U_step, *h0_list, *c0_list, *self.W_ih, *self.W_hh]
+        in_names = (
             ["U"]
             + [f"h0_l{l}" for l in range(self.num_layers)]
             + [f"c0_l{l}" for l in range(self.num_layers)]
             + [f"W_ih_l{l}" for l in range(self.num_layers)]
             + [f"W_hh_l{l}" for l in range(self.num_layers)]
-            + [f"b_ih_l{l}" for l in range(self.num_layers)]
-            + [f"b_hh_l{l}" for l in range(self.num_layers)]
-            + [f"W_hr_l{l}" for l in range(self.num_layers)],
+        )
+        if self.bias:
+            in_syms.extend(self.b_ih)
+            in_syms.extend(self.b_hh)
+            in_names.extend(f"b_ih_l{l}" for l in range(self.num_layers))
+            in_names.extend(f"b_hh_l{l}" for l in range(self.num_layers))
+        if self.proj_size > 0:
+            in_syms.extend(self.W_hr)
+            in_names.extend(f"W_hr_l{l}" for l in range(self.num_layers))
+
+        self.lstm_step_func_full = cs.Function(
+            f"openlstm_casadi_step_full_{self._uid}",
+            in_syms,
+            [Y, *h_list, *c_list],
+            in_names,
             ["Y"]
             + [f"hN_l{l}" for l in range(self.num_layers)]
             + [f"cN_l{l}" for l in range(self.num_layers)],
@@ -166,7 +210,7 @@ class _CasadiLSTMCore:
 
         Parameters
         ----------
-        u_t : np.ndarray or cs.MX/DM
+        u_t : array_like or cs.MX/SX/DM
             Control input at current timestep, shape (1, n_inputs) or (n_inputs,).
         h_prev_list : list of (h_out, 1)
             Previous hidden state per layer.
@@ -179,23 +223,21 @@ class _CasadiLSTMCore:
         h_next_list : list of (h_out, 1)
         c_next_list : list of (hidden_size, 1)
         """
-        if isinstance(u_t, np.ndarray) and u_t.ndim == 1:
-            u_t = u_t[None, :]
-        elif isinstance(u_t, cs.MX):
-            u_t = cs.reshape(u_t, 1, self.n_inputs)
+        if self._weight_args is None:
+            raise RuntimeError(
+                "LSTM weights have not been loaded; call load_state_dict() first."
+            )
+        if isinstance(u_t, (cs.MX, cs.SX, cs.DM)):
+            if u_t.shape != (1, self.n_inputs):
+                u_t = cs.reshape(u_t, 1, self.n_inputs)
+        else:
+            u_t = cs.DM(_to_float64_array(u_t).reshape(1, self.n_inputs))
 
-        # Pass raw numeric weights so that purely numeric inputs (numpy or DM)
-        # yield numeric DM outputs; symbolic MX inputs still produce MX outputs
-        # with the weights baked in as DM constants.
         outs = self.lstm_step_func_full(
             u_t,
             *h_prev_list,
             *c_prev_list,
-            *self.W_ih_val,
-            *self.W_hh_val,
-            *self.b_ih_val,
-            *self.b_hh_val,
-            *self.W_hr_val,
+            *self._weight_args,
         )
         y = outs[0]
         h_next_list = list(outs[1 : 1 + self.num_layers])
@@ -209,70 +251,73 @@ class _CasadiLSTMCore:
 
     def load_state_dict(self, state_dict):
         """
-        Loads parameters from a PyTorch state_dict.
+        Load weights from a PyTorch-style state_dict or a NumPy ``.npz`` archive
+        without importing PyTorch. Each weight is validated and cached as a
+        ``float64`` ``casadi.DM``.
 
-        The state_dict must contain the keys:
-         - 'weight_ih_li'
-         - 'weight_hh_li'
-         - 'bias_ih_li'
-         - 'bias_hh_li'
-         - 'weight_hr_li'
-
-        Where i is the index of each network layer.
-
-        Accepts both PyTorch tensors and NumPy arrays.
+        The state_dict must contain (with or without a leading ``'model.'`` prefix):
+         - ``'weight_ih_l{i}'``
+         - ``'weight_hh_l{i}'``
+         - ``'bias_ih_l{i}'`` and ``'bias_hh_l{i}'`` (when ``bias=True``)
+         - ``'weight_hr_l{i}'`` (when ``proj_size > 0``)
         """
 
-        def to_numpy(x):
-            if isinstance(x, torch.Tensor):
-                return x.detach().cpu().numpy()
-            return np.array(x)
-
-        # Supports prefix 'model.'. Tries with and without prefix.
-        def get(k):
-            if k in state_dict:
-                return state_dict[k]
-            k2 = k.replace("model.", "")
-            if k2 in state_dict:
-                return state_dict[k2]
+        def get(base_key: str):
+            prefixed = f"model.{base_key}"
+            if prefixed in state_dict:
+                return state_dict[prefixed]
+            if base_key in state_dict:
+                return state_dict[base_key]
             return None
 
-        for l in range(self.num_layers):
-            W_ih_k = f"model.weight_ih_l{l}"
-            W_hh_k = f"model.weight_hh_l{l}"
-            b_ih_k = f"model.bias_ih_l{l}"
-            b_hh_k = f"model.bias_hh_l{l}"
-            W_hr_k = f"model.weight_hr_l{l}"  # only exists if proj_size>0
+        w_ih: list[Optional[cs.DM]] = [None] * self.num_layers
+        w_hh: list[Optional[cs.DM]] = [None] * self.num_layers
+        b_ih: list[Optional[cs.DM]] = [None] * self.num_layers
+        b_hh: list[Optional[cs.DM]] = [None] * self.num_layers
+        w_hr: list[Optional[cs.DM]] = [None] * self.num_layers
+        gate_size = 4 * self.hidden_size
 
-            W_ih_v = get(W_ih_k)
-            W_hh_v = get(W_hh_k)
+        for l in range(self.num_layers):
+            in_dim = self.n_inputs if l == 0 else self.h_out
+            W_ih_v = get(f"weight_ih_l{l}")
+            W_hh_v = get(f"weight_hh_l{l}")
             if W_ih_v is None or W_hh_v is None:
                 raise KeyError(f"Missing core weights for layer {l}")
 
-            self.W_ih_val[l] = to_numpy(W_ih_v)
-            self.W_hh_val[l] = to_numpy(W_hh_v)
+            w_ih[l] = _expect_2d_dm(W_ih_v, (gate_size, in_dim), f"weight_ih_l{l}")
+            w_hh[l] = _expect_2d_dm(W_hh_v, (gate_size, self.h_real), f"weight_hh_l{l}")
 
             if self.bias:
-                b_ih_v = get(b_ih_k)
-                b_hh_v = get(b_hh_k)
+                b_ih_v = get(f"bias_ih_l{l}")
+                b_hh_v = get(f"bias_hh_l{l}")
                 if b_ih_v is None or b_hh_v is None:
                     raise KeyError(f"Missing bias for layer {l} while bias=True")
-                self.b_ih_val[l] = to_numpy(b_ih_v)
-                self.b_hh_val[l] = to_numpy(b_hh_v)
-            else:
-                self.b_ih_val[l] = np.zeros((4 * self.hidden_size,), dtype=float)
-                self.b_hh_val[l] = np.zeros((4 * self.hidden_size,), dtype=float)
+                b_ih[l] = _expect_bias_dm(b_ih_v, gate_size, f"bias_ih_l{l}")
+                b_hh[l] = _expect_bias_dm(b_hh_v, gate_size, f"bias_hh_l{l}")
 
             if self.proj_size > 0:
-                W_hr_v = get(W_hr_k)
+                W_hr_v = get(f"weight_hr_l{l}")
                 if W_hr_v is None:
                     raise KeyError(
                         f"Missing projection weight for layer {l} with proj_size>0"
                     )
-                self.W_hr_val[l] = to_numpy(W_hr_v)
-            else:
-                # virtual HxH identity for the no-projection case
-                self.W_hr_val[l] = np.eye(self.hidden_size, dtype=float)
+                w_hr[l] = _expect_2d_dm(
+                    W_hr_v, (self.proj_size, self.hidden_size), f"weight_hr_l{l}"
+                )
+
+        self.W_ih_val = w_ih
+        self.W_hh_val = w_hh
+        self.b_ih_val = b_ih
+        self.b_hh_val = b_hh
+        self.W_hr_val = w_hr
+
+        weight_args: list[cs.DM] = [*w_ih, *w_hh]  # type: ignore[list-item]
+        if self.bias:
+            weight_args.extend(b_ih)  # type: ignore[arg-type]
+            weight_args.extend(b_hh)  # type: ignore[arg-type]
+        if self.proj_size > 0:
+            weight_args.extend(w_hr)  # type: ignore[arg-type]
+        self._weight_args = tuple(weight_args)
 
     def _lstm_step(self, u_t, h_prev_layers, c_prev_layers):
         """Executes one LSTM step across all layers.
@@ -326,12 +371,13 @@ class _CasadiLSTMCore:
         tuple of (h, c)
             Updated hidden state (H_out, 1) and cell state (H, 1).
         """
-        gates = (
-            self.W_ih[l] @ layer_input.T
-            + self.b_ih[l]
-            + self.W_hh[l] @ h_prev
-            + self.b_hh[l]
-        )
+        # Original gate order, so biased models keep their old results.
+        gates = self.W_ih[l] @ layer_input.T
+        if self.bias:
+            gates = gates + self.b_ih[l]
+        gates = gates + self.W_hh[l] @ h_prev
+        if self.bias:
+            gates = gates + self.b_hh[l]
         i = self._sigmoid(gates[0 : self.hidden_size, :])
         f = self._sigmoid(gates[self.hidden_size : 2 * self.hidden_size, :])
         g = cs.tanh(gates[2 * self.hidden_size : 3 * self.hidden_size, :])
@@ -416,6 +462,15 @@ class CasadiLSTM:
         proj_size: int = 0,
         n_disturbances: int = 0,
     ):
+        if n_context < 0:
+            raise ValueError(f"n_context must be >= 0; got {n_context}.")
+        if n_inputs < 1:
+            raise ValueError(f"n_inputs must be >= 1; got {n_inputs}.")
+        if n_disturbances < 0:
+            raise ValueError(f"n_disturbances must be >= 0; got {n_disturbances}.")
+        if horizon < 1:
+            raise ValueError(f"horizon must be >= 1; got {horizon}.")
+
         self.n_context = n_context
         self.horizon = horizon
         self.n_inputs = n_inputs
@@ -426,7 +481,7 @@ class CasadiLSTM:
         self.proj_size = proj_size
         self.hidden_size = hidden_size
         self.num_layers = num_layers
-        self.bias = bias
+        self.bias = bool(bias)
         self.h_out = proj_size if proj_size > 0 else hidden_size
         self.output_size = self.h_out
 
@@ -476,6 +531,8 @@ class CasadiLSTM:
         cs.MX
             Normalized output, shape (output_size, sequence_length).
         """
+        if not isinstance(u, (cs.MX, cs.SX, cs.DM)):
+            u = cs.DM(_to_float64_array(u))
         u_cols = u.T  # (T, n_inputs); the rollout is driven by controls + h0/c0
         if self.n_disturbances > 0:
             if d is None:
@@ -483,6 +540,8 @@ class CasadiLSTM:
                     "forward() requires `d` when n_disturbances > 0 "
                     f"(model has n_disturbances={self.n_disturbances})."
                 )
+            if not isinstance(d, (cs.MX, cs.SX, cs.DM)):
+                d = cs.DM(_to_float64_array(d))
             d_cols = d.T  # (T, n_disturbances)
 
         outputs = []
@@ -536,34 +595,61 @@ class CasadiLSTM:
                 f"(model has n_disturbances={self.n_disturbances})."
             )
         if h_seed is None:
-            h_list = [np.zeros((self.h_out, 1)) for _ in range(self.num_layers)]
+            h_list: list = [cs.DM.zeros(self.h_out, 1) for _ in range(self.num_layers)]
         else:
-            h_list = [np.asarray(h, dtype=float).reshape(self.h_out, 1) for h in h_seed]
+            h_list = [
+                cs.DM(_to_float64_array(h).reshape(self.h_out, 1)) for h in h_seed
+            ]
         if c_seed is None:
-            c_list = [np.zeros((self.hidden_size, 1)) for _ in range(self.num_layers)]
+            c_list: list = [
+                cs.DM.zeros(self.hidden_size, 1) for _ in range(self.num_layers)
+            ]
         else:
             c_list = [
-                np.asarray(c, dtype=float).reshape(self.hidden_size, 1) for c in c_seed
+                cs.DM(_to_float64_array(c).reshape(self.hidden_size, 1)) for c in c_seed
             ]
 
-        u_arr = np.asarray(u_ctx, dtype=float)
-        y_arr = np.asarray(y_ctx, dtype=float)
-        d_arr = np.asarray(d_ctx, dtype=float) if self.n_disturbances > 0 else None
-        n = u_arr.shape[0]
+        def history(values, width, name):
+            arr = _to_float64_array(values)
+            if arr.ndim == 1 and (width == 1 or arr.size in (0, width)):
+                arr = arr.reshape(-1, width)
+            if arr.ndim != 2 or arr.shape[1] != width:
+                raise ValueError(
+                    f"{name} must have shape (n_steps, {width}), got {arr.shape}"
+                )
+            return arr
+
+        u_arr = history(u_ctx, self.n_inputs, "u_ctx")
+        y_arr = history(y_ctx, self.h_out, "y_ctx")
+        if len(y_arr) != len(u_arr):
+            raise ValueError("y_ctx and u_ctx must have the same number of steps")
+        if self.n_disturbances > 0:
+            d_arr = history(d_ctx, self.n_disturbances, "d_ctx")
+            if len(d_arr) != len(u_arr):
+                raise ValueError("d_ctx and u_ctx must have the same number of steps")
+            inp_arr = np.hstack([u_arr, d_arr])
+        else:
+            inp_arr = u_arr
+        n = inp_arr.shape[0]
         for i in range(n):
-            u_t = u_arr[i].reshape(1, self.n_inputs)
-            if self.n_disturbances > 0:
-                d_t = d_arr[i].reshape(1, self.n_disturbances)
-                inp_t = np.hstack([u_t, d_t])  # (1, n_core_inputs), layout [u, d]
-            else:
-                inp_t = u_t
-            y_t = y_arr[i].reshape(self.h_out, 1)
+            inp_t = cs.DM(inp_arr[i : i + 1, :])
+            y_t = cs.DM(y_arr[i].reshape(self.h_out, 1))
             # Teacher forcing on layer 0
             h_list = [y_t] + h_list[1:]
             _, h_list, c_list = self._core.step_full(inp_t, h_list, c_list)
 
-        h_np = [np.asarray(h).reshape(self.h_out, 1) for h in h_list]
-        c_np = [np.asarray(c).reshape(self.hidden_size, 1) for c in c_list]
+        h_np = [
+            (
+                h.full() if isinstance(h, cs.DM) else np.asarray(h, dtype=np.float64)
+            ).reshape(self.h_out, 1)
+            for h in h_list
+        ]
+        c_np = [
+            (
+                c.full() if isinstance(c, cs.DM) else np.asarray(c, dtype=np.float64)
+            ).reshape(self.hidden_size, 1)
+            for c in c_list
+        ]
         return h_np, c_np
 
     def step_numeric(self, u_step, y_step, h_prev, c_prev, d_step=None):
@@ -593,19 +679,31 @@ class CasadiLSTM:
                 "step_numeric() requires `d_step` when n_disturbances > 0 "
                 f"(model has n_disturbances={self.n_disturbances})."
             )
-        h_list = [np.asarray(h, dtype=float).reshape(self.h_out, 1) for h in h_prev]
-        c_list = [np.asarray(c, dtype=float).reshape(self.hidden_size, 1) for c in c_prev]
-        u_t = np.asarray(u_step, dtype=float).reshape(1, self.n_inputs)
+        h_list = [cs.DM(_to_float64_array(h).reshape(self.h_out, 1)) for h in h_prev]
+        c_list = [
+            cs.DM(_to_float64_array(c).reshape(self.hidden_size, 1)) for c in c_prev
+        ]
+        u_t = _to_float64_array(u_step).reshape(1, self.n_inputs)
         if self.n_disturbances > 0:
-            d_t = np.asarray(d_step, dtype=float).reshape(1, self.n_disturbances)
-            inp_t = np.hstack([u_t, d_t])  # (1, n_core_inputs), layout [u, d]
+            d_t = _to_float64_array(d_step).reshape(1, self.n_disturbances)
+            inp_t = cs.DM(np.hstack([u_t, d_t]))  # (1, n_core_inputs), layout [u, d]
         else:
-            inp_t = u_t
-        y_t = np.asarray(y_step, dtype=float).reshape(self.h_out, 1)
+            inp_t = cs.DM(u_t)
+        y_t = cs.DM(_to_float64_array(y_step).reshape(self.h_out, 1))
         h_list = [y_t] + h_list[1:]
         _, h_new, c_new = self._core.step_full(inp_t, h_list, c_list)
-        h_np = [np.asarray(h).reshape(self.h_out, 1) for h in h_new]
-        c_np = [np.asarray(c).reshape(self.hidden_size, 1) for c in c_new]
+        h_np = [
+            (
+                h.full() if isinstance(h, cs.DM) else np.asarray(h, dtype=np.float64)
+            ).reshape(self.h_out, 1)
+            for h in h_new
+        ]
+        c_np = [
+            (
+                c.full() if isinstance(c, cs.DM) else np.asarray(c, dtype=np.float64)
+            ).reshape(self.hidden_size, 1)
+            for c in c_new
+        ]
         return h_np, c_np
 
     def get_model(self):

@@ -29,7 +29,6 @@ import pytest
 from neuralmpcx import Nlp
 from neuralmpcx.wrappers import Mpc
 
-
 # ===========================================================================
 # Part A: Conventional (Non-Neural) MPC
 # ===========================================================================
@@ -41,8 +40,14 @@ class TestConventionalMpcConstruction:
     def test_horizons_and_dimensions(self, ipopt_opts):
         """MPC wrapper initializes with correct horizons and dimensions."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, x0 = mpc.state("x", 2, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -62,8 +67,14 @@ class TestConventionalMpcSolve:
             "SP": np.array([0.0]),
         }
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters=pars_init,
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, x0 = mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -92,7 +103,9 @@ class TestConventionalMpcSolve:
         setpoint = np.array([0.0])
 
         u_opt = linear_mpc.solve_mpc(
-            state=state, state_indices=state_indices, setpoint=setpoint,
+            state=state,
+            state_indices=state_indices,
+            setpoint=setpoint,
         )
 
         u_val = float(u_opt)
@@ -106,7 +119,9 @@ class TestConventionalMpcSolve:
 
         for _ in range(3):
             u_opt = linear_mpc.solve_mpc(
-                state=state, state_indices=state_indices, setpoint=setpoint,
+                state=state,
+                state_indices=state_indices,
+                setpoint=setpoint,
             )
             u_val = float(u_opt)
             assert -1.0 - 1e-6 <= u_val <= 1.0 + 1e-6
@@ -124,7 +139,9 @@ class TestConventionalMpcSolve:
         """
         x0 = 5.0
         linear_mpc.solve_mpc(
-            state=np.array([x0]), state_indices=[0], setpoint=np.array([0.0]),
+            state=np.array([x0]),
+            state_indices=[0],
+            setpoint=np.array([0.0]),
         )
 
         sol = linear_mpc._last_solution
@@ -145,9 +162,13 @@ class TestConventionalMpcSolve:
         state = np.array([5.0])
 
         for _ in range(40):
-            u_val = float(linear_mpc.solve_mpc(
-                state=state, state_indices=[0], setpoint=np.array([0.0]),
-            ))
+            u_val = float(
+                linear_mpc.solve_mpc(
+                    state=state,
+                    state_indices=[0],
+                    setpoint=np.array([0.0]),
+                )
+            )
             assert -1.0 - 1e-6 <= u_val <= 1.0 + 1e-6
             state = np.array([0.9 * float(state[0]) + 0.1 * u_val])
 
@@ -161,7 +182,9 @@ class TestConventionalMpcSolve:
         setpoint = np.array([0.0])
 
         u_opt = linear_mpc.solve_mpc(
-            state=state, state_indices=state_indices, setpoint=setpoint,
+            state=state,
+            state_indices=state_indices,
+            setpoint=setpoint,
         )
         u_val = float(u_opt)
         assert -1.0 - 1e-6 <= u_val <= 1.0 + 1e-6
@@ -200,8 +223,14 @@ def _build_neural_mpc_cts(cts_state_dict, ipopt_opts, n_context=2, horizon=5):
     }
 
     nlp = Nlp(sym_type="MX")
-    mpc = Mpc(nlp, prediction_horizon=horizon, tuning_parameters=pars_init,
-              n_context=n_context, shooting="multi", neural=True)
+    mpc = Mpc(
+        nlp,
+        prediction_horizon=horizon,
+        tuning_parameters=pars_init,
+        n_context=n_context,
+        shooting="multi",
+        neural=True,
+    )
 
     N = horizon
     gamma = 1.0
@@ -231,13 +260,17 @@ def _build_neural_mpc_cts(cts_state_dict, ipopt_opts, n_context=2, horizon=5):
     s2, _, _ = mpc.variable("s2", (nx, 1), lb=0)
 
     model = CasadiLSTM(
-        n_context=n_context, n_inputs=nu, hidden_size=hidden_size,
-        horizon=horizon, proj_size=nx,
+        n_context=n_context,
+        n_inputs=nu,
+        hidden_size=hidden_size,
+        horizon=horizon,
+        proj_size=nx,
     )
     model.load_state_dict(cts_state_dict)
 
     mpc.set_neural_dynamics(
-        model=model, output_bias=b,
+        model=model,
+        output_bias=b,
         name="F_neural",
     )
 
@@ -247,17 +280,15 @@ def _build_neural_mpc_cts(cts_state_dict, ipopt_opts, n_context=2, horizon=5):
     hard_indices = [0]
     mpc.constraint("s1_hard", s1[hard_indices, :], "==", 0)
     mpc.constraint("s2_hard", s2[hard_indices, :], "==", 0)
-    mpc.constraint("x_lb", xlb_rep * x_scaling - s1, "<=",
-                   x[:, :] * x_scaling)
-    mpc.constraint("x_ub", x[:, :] * x_scaling, "<=",
-                   xub_rep * x_scaling + s1)
+    mpc.constraint("x_lb", xlb_rep * x_scaling - s1, "<=", x[:, :] * x_scaling)
+    mpc.constraint("x_ub", x[:, :] * x_scaling, "<=", xub_rep * x_scaling + s1)
     mpc.constraint("x_lb_f", x_lb_f * x_scaling - s2, "<=", x[:, -1] * x_scaling)
     mpc.constraint("x_ub_f", x[:, -1] * x_scaling, "<=", x_ub_f * x_scaling + s2)
 
     # Cost function
     e_N = x[:, -1] - SP
     e_N = e_N * x_scaling
-    S = (gamma ** N) * (0.5 * cs.bilin(H_s, e_N) + h_s.T @ e_N + c_s + w.T @ s2)
+    S = (gamma**N) * (0.5 * cs.bilin(H_s, e_N) + h_s.T @ e_N + c_s + w.T @ s2)
 
     e_0 = x[:, 0] - SP
     e_0 = e_0 * x_scaling
@@ -268,12 +299,12 @@ def _build_neural_mpc_cts(cts_state_dict, ipopt_opts, n_context=2, horizon=5):
         e_k = x[:, k] - SP
         e_k = e_k * x_scaling
         k_abs = k - 0
-        Lt += (gamma ** k_abs) * (
+        Lt += (gamma**k_abs) * (
             0.5 * cs.bilin(H_lt, cs.vertcat(e_k, u_exp[:, k]))
             + h_lt.T @ cs.vertcat(e_k, u_exp[:, k])
             + c_lt
         )
-        Lt += (gamma ** k_abs) * (w.T @ s1[:, k_abs])
+        Lt += (gamma**k_abs) * (w.T @ s1[:, k_abs])
 
     nlp.minimize(V0 + S + Lt)
     nlp.init_solver(ipopt_opts)
@@ -288,8 +319,14 @@ class TestNeuralMpcConstruction:
         """Neural state variable spans exactly the horizon (no anchor column)."""
         pytest.importorskip("torch")
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=2, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=2,
+            shooting="multi",
+            neural=True,
+        )
 
         x, x0 = mpc.state("x", 1, bound_initial=False)
         assert x.shape == (1, 5)  # (nx, N) = (1, 5)
@@ -301,12 +338,18 @@ class TestNeuralMpcConstruction:
     def test_action_layout_and_first_action(self, ipopt_opts):
         """Action spans N columns; first free action is column 0."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=3, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=3,
+            shooting="multi",
+            neural=True,
+        )
 
         u, u_exp, u0 = mpc.action("u", 1)
-        assert u.shape == (1, 5)            # (nu, N) = (1, 5)
-        assert u0.shape == (1, 1)           # first action parameter
+        assert u.shape == (1, 5)  # (nu, N) = (1, 5)
+        assert u0.shape == (1, 1)  # first action parameter
         # first effective action is column 0 (the action applied now)
         first = mpc.first_actions["u"]
         assert first.shape == (1, 1)
@@ -322,15 +365,24 @@ class TestNeuralMpcSetDynamics:
         from neuralmpcx.neural import CasadiLSTM
 
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=2, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=2,
+            shooting="multi",
+            neural=True,
+        )
 
         x, x0 = mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=0.0, ub=10.0)
 
         model = CasadiLSTM(
-            n_context=2, n_inputs=1, hidden_size=8,
-            horizon=5, proj_size=1,
+            n_context=2,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=5,
+            proj_size=1,
         )
         model.load_state_dict(cts_state_dict)
 
@@ -358,8 +410,11 @@ class TestNeuralMpcSolve:
         setpoint = np.array([[5.0]])  # (nx, 1)
 
         u_opt = mpc.solve_mpc(
-            state, state_context, state_indices,
-            action_context, setpoint,
+            state,
+            state_context,
+            state_indices,
+            action_context,
+            setpoint,
         )
 
         assert u_opt.shape == (1, 1)
@@ -384,33 +439,45 @@ class TestNeuralMpcSolve:
 
         n_context, horizon = 2, 5
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=horizon,
-                  tuning_parameters={"SP": np.array([5.0])},
-                  n_context=n_context, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=horizon,
+            tuning_parameters={"SP": np.array([5.0])},
+            n_context=n_context,
+            shooting="multi",
+            neural=True,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=0.0, ub=10.0)
         SP = mpc.parameter("SP", (1,))
 
-        model = CasadiLSTM(n_context=n_context, n_inputs=1, hidden_size=8,
-                           horizon=horizon, proj_size=1)
+        model = CasadiLSTM(
+            n_context=n_context, n_inputs=1, hidden_size=8, horizon=horizon, proj_size=1
+        )
         model.load_state_dict(cts_state_dict)
         mpc.set_neural_dynamics(model=model)
 
-        nlp.minimize(sum((x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2
-                         for k in range(horizon)))
+        nlp.minimize(
+            sum((x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(horizon))
+        )
         nlp.init_solver(ipopt_opts)
 
         mpc.solve_mpc(
-            np.array([[5.0]]), np.array([[5.0], [5.0]]), [0],
-            np.array([[3.0], [3.0]]), np.array([[5.0]]),
+            np.array([[5.0]]),
+            np.array([[5.0], [5.0]]),
+            [0],
+            np.array([[3.0], [3.0]]),
+            np.array([[5.0]]),
         )
 
         sol = mpc._last_solution
         assert not mpc.dynamics.has_free()
-        rollout = np.array(mpc.dynamics(
-            sol.vals["u"], cs.horzcat(*mpc._lstm_h), cs.horzcat(*mpc._lstm_c)
-        ))
+        rollout = np.array(
+            mpc.dynamics(
+                sol.vals["u"], cs.horzcat(*mpc._lstm_h), cs.horzcat(*mpc._lstm_c)
+            )
+        )
 
         x_opt = np.array(sol.vals["x"])
         # Neural MPC has no anchor column: all N columns are predictions.
@@ -431,8 +498,11 @@ class TestNeuralMpcSolve:
 
         with pytest.raises(ValueError, match=r"`action_context` must be 2-D"):
             mpc.solve_mpc(
-                np.array([[5.0]]), np.array([[5.0], [5.0]]), [0],
-                np.array([3.0, 3.0]), np.array([[5.0]]),
+                np.array([[5.0]]),
+                np.array([[5.0], [5.0]]),
+                [0],
+                np.array([3.0, 3.0]),
+                np.array([[5.0]]),
             )
 
     def test_solve_cstr(self, cstr_state_dict, ipopt_opts):
@@ -458,8 +528,14 @@ class TestNeuralMpcSolve:
         }
 
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=horizon, tuning_parameters=pars_init,
-                  n_context=n_context, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=horizon,
+            tuning_parameters=pars_init,
+            n_context=n_context,
+            shooting="multi",
+            neural=True,
+        )
 
         x_lb = mpc.parameter("x_lb", (nx, 1))
         x_ub = mpc.parameter("x_ub", (nx, 1))
@@ -474,19 +550,24 @@ class TestNeuralMpcSolve:
         u_scaling = mpc.parameter("u_scaling", (nu, 1))
 
         x, _ = mpc.state("x", nx, bound_initial=False)
-        u, u_exp, u0 = mpc.action("u", nu, lb=np.array([[0.0], [0.0]]),
-                                   ub=np.array([[1.0], [1.0]]))
+        u, u_exp, u0 = mpc.action(
+            "u", nu, lb=np.array([[0.0], [0.0]]), ub=np.array([[1.0], [1.0]])
+        )
         s1, _, _ = mpc.variable("s1", (nx, horizon), lb=0)
         s2, _, _ = mpc.variable("s2", (nx, 1), lb=0)
 
         model = CasadiLSTM(
-            n_context=n_context, n_inputs=nu, hidden_size=hidden_size,
-            horizon=horizon, proj_size=nx,
+            n_context=n_context,
+            n_inputs=nu,
+            hidden_size=hidden_size,
+            horizon=horizon,
+            proj_size=nx,
         )
         model.load_state_dict(cstr_state_dict)
 
         mpc.set_neural_dynamics(
-            model=model, output_bias=b,
+            model=model,
+            output_bias=b,
             name="F_neural",
         )
 
@@ -497,10 +578,8 @@ class TestNeuralMpcSolve:
         hard_indices = [0, 1, 3]
         mpc.constraint("s1_hard", s1[hard_indices, :], "==", 0)
         mpc.constraint("s2_hard", s2[hard_indices, :], "==", 0)
-        mpc.constraint("x_lb", xlb_rep * x_scaling - s1, "<=",
-                       x[:, :] * x_scaling)
-        mpc.constraint("x_ub", x[:, :] * x_scaling, "<=",
-                       xub_rep * x_scaling + s1)
+        mpc.constraint("x_lb", xlb_rep * x_scaling - s1, "<=", x[:, :] * x_scaling)
+        mpc.constraint("x_ub", x[:, :] * x_scaling, "<=", xub_rep * x_scaling + s1)
         mpc.constraint("x_lb_f", x_lb_f * x_scaling - s2, "<=", x[:, -1] * x_scaling)
         mpc.constraint("x_ub_f", x[:, -1] * x_scaling, "<=", x_ub_f * x_scaling + s2)
 
@@ -514,36 +593,47 @@ class TestNeuralMpcSolve:
 
         e_N = x[:, -1] - SP
         e_N = e_N * x_scaling
-        S = (gamma ** N) * (cs.bilin(Q, e_N) + w.T @ s2)
+        S = (gamma**N) * (cs.bilin(Q, e_N) + w.T @ s2)
 
         Lt = 0.0
         for k in range(0, 0 + N):
             e_k = x[:, k] - SP
             e_k = e_k * x_scaling
             k_abs = k - 0
-            Lt += (gamma ** k_abs) * cs.bilin(Q, e_k)
-            Lt += (gamma ** k_abs) * cs.bilin(R, du[:, k_abs])
-            Lt += (gamma ** k_abs) * (w.T @ s1[:, k_abs])
+            Lt += (gamma**k_abs) * cs.bilin(Q, e_k)
+            Lt += (gamma**k_abs) * cs.bilin(R, du[:, k_abs])
+            Lt += (gamma**k_abs) * (w.T @ s1[:, k_abs])
 
         nlp.minimize(S + Lt)
         nlp.init_solver(ipopt_opts)
 
         # Solve with CSTR steady-state-like initial conditions (normalized)
-        ss = np.array([[0.039], [0.098], [0.857], [0.857]])  # approx normalized [0.2, 0.5, 120, 120]
+        ss = np.array(
+            [[0.039], [0.098], [0.857], [0.857]]
+        )  # approx normalized [0.2, 0.5, 120, 120]
         state_context = np.tile(ss.T, (n_context, 1))  # (n_context, 4)
-        action_context = np.tile(np.array([[0.5, 0.5]]), (n_context, 1))  # (n_context, 2)
-        setpoint = np.array([[0.294], [0.196], [0.714], [0.714]])  # normalized [1.5, 1.0, 100, 100]
+        action_context = np.tile(
+            np.array([[0.5, 0.5]]), (n_context, 1)
+        )  # (n_context, 2)
+        setpoint = np.array(
+            [[0.294], [0.196], [0.714], [0.714]]
+        )  # normalized [1.5, 1.0, 100, 100]
         state_indices = [0, 1, 2, 3]
 
         u_opt = mpc.solve_mpc(
-            ss, state_context, state_indices,
-            action_context, setpoint,
+            ss,
+            state_context,
+            state_indices,
+            action_context,
+            setpoint,
         )
 
         assert u_opt.shape == (2, 1), f"Expected (2,1), got {u_opt.shape}"
         u_arr = np.array(u_opt).flatten()
         for i in range(2):
-            assert -1e-6 <= u_arr[i] <= 1.0 + 1e-6, f"Action[{i}]={u_arr[i]} out of bounds"
+            assert (
+                -1e-6 <= u_arr[i] <= 1.0 + 1e-6
+            ), f"Action[{i}]={u_arr[i]} out of bounds"
 
     def test_action_within_bounds(self, cts_state_dict, ipopt_opts):
         """Neural MPC respects action bounds [0, 10]."""
@@ -558,8 +648,11 @@ class TestNeuralMpcSolve:
         setpoint = np.array([[10.0]])
 
         u_opt = mpc.solve_mpc(
-            state, state_context, state_indices,
-            action_context, setpoint,
+            state,
+            state_context,
+            state_indices,
+            action_context,
+            setpoint,
         )
         u_val = float(u_opt)
         assert 0.0 - 1e-6 <= u_val <= 10.0 + 1e-6
@@ -571,24 +664,34 @@ class TestNeuralMpcSolve:
 
         n_context, horizon = 2, 5
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=horizon, tuning_parameters={"SP": np.array([5.0])},
-                  n_context=n_context, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=horizon,
+            tuning_parameters={"SP": np.array([5.0])},
+            n_context=n_context,
+            shooting="multi",
+            neural=True,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=0.0, ub=10.0)
         SP = mpc.parameter("SP", (1,))
 
         model = CasadiLSTM(
-            n_context=n_context, n_inputs=1, hidden_size=8,
-            horizon=horizon, proj_size=1,
+            n_context=n_context,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=horizon,
+            proj_size=1,
         )
         model.load_state_dict(cts_state_dict)
         mpc.set_neural_dynamics(
             model=model,
             n_warmup=2,
         )
-        cost = sum((x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2
-                   for k in range(0, horizon))
+        cost = sum(
+            (x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(0, horizon)
+        )
         nlp.minimize(cost)
         nlp.init_solver(ipopt_opts)
 
@@ -628,16 +731,25 @@ class TestNeuralMpcSolve:
 
         n_context, horizon = 2, 5
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=horizon, tuning_parameters={"SP": np.array([5.0])},
-                  n_context=n_context, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=horizon,
+            tuning_parameters={"SP": np.array([5.0])},
+            n_context=n_context,
+            shooting="multi",
+            neural=True,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=0.0, ub=10.0)
         SP = mpc.parameter("SP", (1,))
 
         model = CasadiLSTM(
-            n_context=n_context, n_inputs=1, hidden_size=8,
-            horizon=horizon, proj_size=1,
+            n_context=n_context,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=horizon,
+            proj_size=1,
         )
         model.load_state_dict(cts_state_dict)
         mpc.set_neural_dynamics(
@@ -666,14 +778,23 @@ class TestNeuralMpcSolve:
         from neuralmpcx.neural import CasadiLSTM
 
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=2, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=2,
+            shooting="multi",
+            neural=True,
+        )
         mpc.state("x", 1, bound_initial=False)
         mpc.action("u", 1, lb=0.0, ub=10.0)
 
         model = CasadiLSTM(
-            n_context=2, n_inputs=1, hidden_size=8,
-            horizon=5, proj_size=1,
+            n_context=2,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=5,
+            proj_size=1,
         )
         model.load_state_dict(cts_state_dict)
 
@@ -690,15 +811,24 @@ class TestNeuralMpcSolve:
 
         n_context, horizon = 2, 5
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=horizon, tuning_parameters={"SP": np.array([5.0])},
-                  n_context=n_context, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=horizon,
+            tuning_parameters={"SP": np.array([5.0])},
+            n_context=n_context,
+            shooting="multi",
+            neural=True,
+        )
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=0.0, ub=10.0)
         SP = mpc.parameter("SP", (1,))
 
         model = CasadiLSTM(
-            n_context=n_context, n_inputs=1, hidden_size=8,
-            horizon=horizon, proj_size=1,
+            n_context=n_context,
+            n_inputs=1,
+            hidden_size=8,
+            horizon=horizon,
+            proj_size=1,
         )
         model.load_state_dict(cts_state_dict)
         mpc.set_neural_dynamics(
@@ -725,22 +855,26 @@ class TestNeuralMpcSolve:
         setpoint = np.array([[5.0]])
 
         # Context 1: low state
-        u1 = float(mpc.solve_mpc(
-            np.array([[1.0]]),
-            np.array([[1.0], [1.0]]),
-            state_indices,
-            action_context,
-            setpoint,
-        ))
+        u1 = float(
+            mpc.solve_mpc(
+                np.array([[1.0]]),
+                np.array([[1.0], [1.0]]),
+                state_indices,
+                action_context,
+                setpoint,
+            )
+        )
 
         # Context 2: high state
-        u2 = float(mpc.solve_mpc(
-            np.array([[9.0]]),
-            np.array([[9.0], [9.0]]),
-            state_indices,
-            action_context,
-            setpoint,
-        ))
+        u2 = float(
+            mpc.solve_mpc(
+                np.array([[9.0]]),
+                np.array([[9.0], [9.0]]),
+                state_indices,
+                action_context,
+                setpoint,
+            )
+        )
 
         assert u1 != u2, "Different contexts should produce different actions"
 
@@ -756,8 +890,14 @@ class TestDynamicsGuards:
     def test_set_dynamics_rejects_double_call(self, ipopt_opts):
         """Calling set_dynamics twice raises RuntimeError."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         mpc.state("x", 1, bound_initial=False)
         mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -776,8 +916,14 @@ class TestDynamicsGuards:
         pytest.importorskip("torch")
 
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=2, shooting="multi", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=2,
+            shooting="multi",
+            neural=True,
+        )
 
         mpc.state("x", 1, bound_initial=False)
         mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -801,8 +947,15 @@ class TestInputSpacing:
     def test_action_reduces_free_actions(self):
         """With input_spacing=2 and horizon=6, only ceil(6/2)=3 free actions."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=6, tuning_parameters={},
-                  n_context=1, input_spacing=2, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=6,
+            tuning_parameters={},
+            n_context=1,
+            input_spacing=2,
+            shooting="multi",
+            neural=False,
+        )
         mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=-1.0, ub=1.0)
         assert u.shape == (1, 3)  # ceil(6/2) = 3 free variables
@@ -810,8 +963,15 @@ class TestInputSpacing:
     def test_expanded_action_has_horizon_length(self):
         """The expanded action spans the full prediction horizon."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=6, tuning_parameters={},
-                  n_context=1, input_spacing=2, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=6,
+            tuning_parameters={},
+            n_context=1,
+            input_spacing=2,
+            shooting="multi",
+            neural=False,
+        )
         mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=-1.0, ub=1.0)
         assert u_exp.shape == (1, 6)  # expanded to full horizon
@@ -819,15 +979,29 @@ class TestInputSpacing:
     def test_invalid_spacing_raises(self):
         """Non-positive input_spacing raises ValueError."""
         with pytest.raises(ValueError, match="Input spacing"):
-            Mpc(Nlp(sym_type="MX"), prediction_horizon=5, tuning_parameters={},
-                n_context=1, input_spacing=0, shooting="multi", neural=False)
+            Mpc(
+                Nlp(sym_type="MX"),
+                prediction_horizon=5,
+                tuning_parameters={},
+                n_context=1,
+                input_spacing=0,
+                shooting="multi",
+                neural=False,
+            )
 
     def test_solve_with_input_spacing(self, ipopt_opts):
         """MPC with input_spacing=2 solves and returns feasible action."""
         pars_init = {"SP": np.array([0.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=6, tuning_parameters=pars_init,
-                  n_context=1, input_spacing=2, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=6,
+            tuning_parameters=pars_init,
+            n_context=1,
+            input_spacing=2,
+            shooting="multi",
+            neural=False,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -843,8 +1017,11 @@ class TestInputSpacing:
         nlp.init_solver(ipopt_opts)
 
         u_opt = mpc.solve_mpc(
-            np.array([5.0]), np.array([[5.0]]), [0],
-            np.array([[0.0]]), np.array([0.0]),
+            np.array([5.0]),
+            np.array([[5.0]]),
+            [0],
+            np.array([[0.0]]),
+            np.array([0.0]),
         )
         assert -1.0 - 1e-6 <= float(u_opt) <= 1.0 + 1e-6
 
@@ -860,8 +1037,14 @@ class TestSingleShooting:
     def test_state_returns_none_before_dynamics(self):
         """Single-shooting state() returns None before set_dynamics."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=1, shooting="single", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=1,
+            shooting="single",
+            neural=False,
+        )
         x, x0 = mpc.state("x", 1, bound_initial=False)
         assert x is None
         assert x0 is not None
@@ -869,8 +1052,14 @@ class TestSingleShooting:
     def test_state_with_bounds_raises(self):
         """Specifying state bounds in single-shooting raises RuntimeError."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=1, shooting="single", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=1,
+            shooting="single",
+            neural=False,
+        )
         with pytest.raises(RuntimeError, match="single shooting"):
             mpc.state("x", 1, lb=-10.0, ub=10.0)
 
@@ -878,8 +1067,14 @@ class TestSingleShooting:
         """Single-shooting conventional MPC solves and returns feasible action."""
         pars_init = {"SP": np.array([0.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters=pars_init,
-                  n_context=1, shooting="single", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="single",
+            neural=False,
+        )
 
         _, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -892,15 +1087,16 @@ class TestSingleShooting:
 
         # After set_dynamics, states["x"] contains the symbolic trajectory (1, N+1)
         x = mpc.states["x"]
-        cost = sum(
-            (x[:, k + 1] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(5)
-        )
+        cost = sum((x[:, k + 1] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(5))
         nlp.minimize(cost)
         nlp.init_solver(ipopt_opts)
 
         u_opt = mpc.solve_mpc(
-            np.array([5.0]), np.array([[5.0]]), [0],
-            np.array([[0.0]]), np.array([0.0]),
+            np.array([5.0]),
+            np.array([[5.0]]),
+            [0],
+            np.array([[0.0]]),
+            np.array([0.0]),
         )
         assert -1.0 - 1e-6 <= float(u_opt) <= 1.0 + 1e-6
 
@@ -914,8 +1110,14 @@ class TestSingleShooting:
         hidden_size = 8
 
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=horizon, tuning_parameters={},
-                  n_context=n_context, shooting="single", neural=True)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=horizon,
+            tuning_parameters={},
+            n_context=n_context,
+            shooting="single",
+            neural=True,
+        )
 
         x, _ = mpc.state("x", nx, bound_initial=False)
         assert x is None  # single shooting: trajectory not available yet
@@ -923,8 +1125,11 @@ class TestSingleShooting:
         SP = mpc.parameter("SP", (nx, 1))
 
         model = CasadiLSTM(
-            n_context=n_context, n_inputs=nu, hidden_size=hidden_size,
-            horizon=horizon, proj_size=nx,
+            n_context=n_context,
+            n_inputs=nu,
+            hidden_size=hidden_size,
+            horizon=horizon,
+            proj_size=nx,
         )
         model.load_state_dict(cts_state_dict)
         mpc.set_neural_dynamics(model=model, name="F_neural")
@@ -943,8 +1148,11 @@ class TestSingleShooting:
         nlp.init_solver(ipopt_opts)
 
         u_opt = mpc.solve_mpc(
-            np.array([[5.0]]), np.array([[5.0], [5.0]]), [0],
-            np.array([[3.0], [3.0]]), np.array([[5.0]]),
+            np.array([[5.0]]),
+            np.array([[5.0], [5.0]]),
+            [0],
+            np.array([[3.0], [3.0]]),
+            np.array([[5.0]]),
         )
         assert u_opt.shape == (nu, 1)
         assert 0.0 - 1e-6 <= float(u_opt) <= 10.0 + 1e-6
@@ -961,8 +1169,14 @@ class TestSoftConstraints:
     def test_soft_constraint_creates_slack(self):
         """Soft inequality constraint registers a slack in mpc.slacks."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=3, tuning_parameters={},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=3,
+            tuning_parameters={},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
         x, _ = mpc.state("x", 1, bound_initial=False)
         mpc.action("u", 1, lb=-2.0, ub=2.0)
         mpc.constraint("x_soft_lb", x[:, 1:], ">=", 0.0, soft=True)
@@ -971,8 +1185,14 @@ class TestSoftConstraints:
     def test_nslacks_count(self):
         """nslacks reports the sum of first dimensions of registered slack groups."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=3, tuning_parameters={},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=3,
+            tuning_parameters={},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
         x, _ = mpc.state("x", 1, bound_initial=False)
         mpc.action("u", 1, lb=-2.0, ub=2.0)
         mpc.constraint("x_soft_ub", x[:, 1:], "<=", 100.0, soft=True)
@@ -983,8 +1203,14 @@ class TestSoftConstraints:
         """Soft constraint allows solver to converge even when hard bound would fail."""
         pars_init = {"SP": np.array([0.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=3, tuning_parameters=pars_init,
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=3,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -999,16 +1225,18 @@ class TestSoftConstraints:
         out = mpc.constraint("x_ub_soft", x[:, 1:], "<=", 0.1, soft=True)
         slack = out[2]
 
-        cost = (
-            sum((x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(3))
-            + 1000 * cs.sumsqr(slack)
-        )
+        cost = sum(
+            (x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(3)
+        ) + 1000 * cs.sumsqr(slack)
         nlp.minimize(cost)
         nlp.init_solver(ipopt_opts)
 
         u_opt = mpc.solve_mpc(
-            np.array([5.0]), np.array([[5.0]]), [0],
-            np.array([[0.0]]), np.array([0.0]),
+            np.array([5.0]),
+            np.array([[5.0]]),
+            [0],
+            np.array([[0.0]]),
+            np.array([0.0]),
         )
         assert -1.0 - 1e-6 <= float(u_opt) <= 1.0 + 1e-6
 
@@ -1024,16 +1252,28 @@ class TestDisturbances:
     def test_disturbance_shape(self):
         """disturbance() creates a parameter with shape (size, prediction_horizon)."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
         d = mpc.disturbance("d", 1)
         assert d.shape == (1, 5)
 
     def test_nd_property(self):
         """nd counts the sum of first dimensions of registered disturbance groups."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
         mpc.disturbance("d", 1)
         assert mpc.nd == 1
 
@@ -1042,8 +1282,14 @@ class TestDisturbances:
         N = 5
         pars_init = {"SP": np.array([0.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=N, tuning_parameters=pars_init,
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=N,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -1063,7 +1309,9 @@ class TestDisturbances:
         nlp.init_solver(ipopt_opts)
 
         u_opt = mpc.solve_mpc(
-            state=np.array([5.0]), state_indices=[0], setpoint=np.array([0.0]),
+            state=np.array([5.0]),
+            state_indices=[0],
+            setpoint=np.array([0.0]),
             dynamic_pars={"d": np.zeros((1, N))},
         )
         assert -1.0 - 1e-6 <= float(u_opt) <= 1.0 + 1e-6
@@ -1077,8 +1325,14 @@ class TestDisturbances:
         N = 5
         pars_init = {"SP": np.array([0.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=N, tuning_parameters=pars_init,
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=N,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         # Start at the setpoint with wide control bounds so the optimum is
         # interior and sensitive to the disturbance (not saturated at a bound).
@@ -1099,8 +1353,11 @@ class TestDisturbances:
         nlp.minimize(cost)
         nlp.init_solver(ipopt_opts)
 
-        common = {"state": np.array([0.0]), "state_indices": [0],
-                  "setpoint": np.array([0.0])}
+        common = {
+            "state": np.array([0.0]),
+            "state_indices": [0],
+            "setpoint": np.array([0.0]),
+        }
 
         # Hold-constant via the `disturbance` input matches the explicit tiled
         # dynamic_pars trajectory.
@@ -1116,7 +1373,8 @@ class TestDisturbances:
         # An explicit dynamic_pars forecast overrides the hold-constant default.
         forecast = np.linspace(0.0, 2.0, N).reshape(1, N)
         u_over = mpc.solve_mpc(
-            **common, disturbance=np.array([[2.0]]),
+            **common,
+            disturbance=np.array([[2.0]]),
             dynamic_pars={"d": forecast},
         )
         u_fc = mpc.solve_mpc(**common, dynamic_pars={"d": forecast})
@@ -1124,9 +1382,15 @@ class TestDisturbances:
 
 
 def _build_neural_disturbance_mpc(
-    make_lstm_state_dict, ipopt_opts, *,
-    shooting="multi", allow_disturbances=True,
-    horizon=4, n_context=2, seed=0, dist_name="d",
+    make_lstm_state_dict,
+    ipopt_opts,
+    *,
+    shooting="multi",
+    allow_disturbances=True,
+    horizon=4,
+    n_context=2,
+    seed=0,
+    dist_name="d",
 ):
     """Minimal neural MPC with a measured-disturbance (feedforward) channel."""
     from neuralmpcx.neural import CasadiLSTM
@@ -1135,8 +1399,14 @@ def _build_neural_disturbance_mpc(
     hidden = 8
     pars_init = {"SP": np.array([0.0])}
     nlp = Nlp(sym_type="MX")
-    mpc = Mpc(nlp, prediction_horizon=horizon, tuning_parameters=pars_init,
-              n_context=n_context, shooting=shooting, neural=True)
+    mpc = Mpc(
+        nlp,
+        prediction_horizon=horizon,
+        tuning_parameters=pars_init,
+        n_context=n_context,
+        shooting=shooting,
+        neural=True,
+    )
 
     SP = mpc.parameter("SP", (nx, 1))
     mpc.state("x", nx, bound_initial=False)
@@ -1144,8 +1414,12 @@ def _build_neural_disturbance_mpc(
     mpc.disturbance(dist_name, nd)
 
     model = CasadiLSTM(
-        n_context=n_context, n_inputs=nu, hidden_size=hidden,
-        horizon=horizon, proj_size=nx, n_disturbances=nd,
+        n_context=n_context,
+        n_inputs=nu,
+        hidden_size=hidden,
+        horizon=horizon,
+        proj_size=nx,
+        n_disturbances=nd,
     )
     model.load_state_dict(
         make_lstm_state_dict(nu + nd, hidden, proj_size=nx, seed=seed)
@@ -1174,8 +1448,14 @@ class TestNeuralDisturbances:
         action_context = np.zeros((n_context, 1))
         setpoint = np.array([[1.0]])
         disturbance_context = np.full((n_context, nd), float(d_value))
-        return (state, state_context, state_indices, action_context, setpoint,
-                disturbance_context)
+        return (
+            state,
+            state_context,
+            state_indices,
+            action_context,
+            setpoint,
+            disturbance_context,
+        )
 
     def test_dynamics_exposes_d_input(self, make_lstm_state_dict, ipopt_opts):
         """allow_disturbances wires `d` into the registered dynamics function."""
@@ -1214,7 +1494,12 @@ class TestNeuralDisturbances:
         s, sc, si, ac, sp, dc = self._contexts(mpc._n_context, nd=1, d_value=1.0)
         forecast = np.linspace(0.0, 1.0, N).reshape(1, N)
         u_opt = mpc.solve_mpc(
-            s, sc, si, ac, sp, disturbance_context=dc,
+            s,
+            sc,
+            si,
+            ac,
+            sp,
+            disturbance_context=dc,
             dynamic_pars={"d": forecast},
         )
         assert -5.0 - 1e-6 <= float(u_opt) <= 5.0 + 1e-6
@@ -1233,11 +1518,13 @@ class TestNeuralDisturbances:
         mpc = _build_neural_disturbance_mpc(make_lstm_state_dict, ipopt_opts)
         _, sc, si, ac, sp, dc = self._contexts(mpc._n_context, nd=1)
         with pytest.raises(ValueError, match="state_context"):
-            mpc.solve_mpc(state_indices=si, action_context=ac, setpoint=sp,
-                          disturbance_context=dc)
+            mpc.solve_mpc(
+                state_indices=si, action_context=ac, setpoint=sp, disturbance_context=dc
+            )
         with pytest.raises(ValueError, match="action_context"):
-            mpc.solve_mpc(state_context=sc, state_indices=si, setpoint=sp,
-                          disturbance_context=dc)
+            mpc.solve_mpc(
+                state_context=sc, state_indices=si, setpoint=sp, disturbance_context=dc
+            )
 
     def test_allow_disturbances_flag_required(self, make_lstm_state_dict, ipopt_opts):
         """Declaring a disturbance without allow_disturbances=True raises."""
@@ -1247,7 +1534,9 @@ class TestNeuralDisturbances:
                 make_lstm_state_dict, ipopt_opts, allow_disturbances=False
             )
 
-    def test_named_disturbance_parameter_resolves(self, make_lstm_state_dict, ipopt_opts):
+    def test_named_disturbance_parameter_resolves(
+        self, make_lstm_state_dict, ipopt_opts
+    ):
         """A disturbance named other than 'd' resolves to its NLP parameter.
 
         solve_mpc must assign the hold-constant horizon values by the declared
@@ -1287,8 +1576,14 @@ class TestSolveMpcEdgeCases:
         """Build and return a ready-to-solve simple linear MPC."""
         pars_init = {"SP": np.array([0.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters=pars_init,
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -1307,7 +1602,9 @@ class TestSolveMpcEdgeCases:
     def test_store_solution_false(self, simple_mpc):
         """store_solution=False prevents updating the internal warmstart cache."""
         simple_mpc.solve_mpc(
-            state=np.array([5.0]), state_indices=[0], setpoint=np.array([0.0]),
+            state=np.array([5.0]),
+            state_indices=[0],
+            setpoint=np.array([0.0]),
             store_solution=False,
         )
         assert simple_mpc._last_solution is None
@@ -1327,8 +1624,14 @@ class TestSolveMpcEdgeCases:
         N = 5
         pars_init = {"SP": np.array([0.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=N, tuning_parameters=pars_init,
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=N,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, u0 = mpc.action("u", 1, lb=-10.0, ub=10.0)
@@ -1342,15 +1645,18 @@ class TestSolveMpcEdgeCases:
         # Heavy move-suppression penalty on the first step ties u[:, 0] to u0,
         # which solve_mpc must populate from self._last_action.
         du0 = u_exp[:, 0] - u0
-        cost = 1e3 * du0 ** 2 + sum(
+        cost = 1e3 * du0**2 + sum(
             (x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(N)
         )
         nlp.minimize(cost)
         nlp.init_solver(ipopt_opts)
 
         # First solve: no last action yet -> u0 defaults to zeros.
-        common = {"state": np.array([5.0]), "state_indices": [0],
-                  "setpoint": np.array([0.0])}
+        common = {
+            "state": np.array([5.0]),
+            "state_indices": [0],
+            "setpoint": np.array([0.0]),
+        }
         u_first = float(mpc.solve_mpc(**common))
         # The strong Delta-u penalty keeps the first move close to u0 == 0.
         assert abs(u_first) < 0.5
@@ -1361,8 +1667,14 @@ class TestSolveMpcEdgeCases:
     def test_use_last_action_on_fail_attribute(self):
         """``use_last_action_on_fail`` lands on the wrapper as given."""
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
         mpc.state("x", 1, bound_initial=False)
         mpc.action("u", 1)
 
@@ -1388,8 +1700,14 @@ class TestSolveMpcEdgeCases:
         ``"last-successful"`` keeps the last good one.
         """
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters={"SP": np.array([0.0])},
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters={"SP": np.array([0.0])},
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -1402,12 +1720,16 @@ class TestSolveMpcEdgeCases:
             warmstart=warmstart,
             use_last_action_on_fail=use_last_action_on_fail,
         )
-        nlp.minimize(sum((x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2
-                         for k in range(5)))
+        nlp.minimize(
+            sum((x[:, k] - SP) ** 2 + 0.01 * u_exp[:, k] ** 2 for k in range(5))
+        )
         nlp.init_solver(ipopt_opts)
 
-        call = {"state": np.array([5.0]), "state_indices": [0],
-                "setpoint": np.array([0.0])}
+        call = {
+            "state": np.array([5.0]),
+            "state_indices": [0],
+            "setpoint": np.array([0.0]),
+        }
         u_good = float(mpc.solve_mpc(**call))
         sol_good = mpc._last_solution
         assert sol_good is not None
@@ -1429,8 +1751,14 @@ class TestSolveMpcEdgeCases:
         """dynamic_pars overrides tuning parameters at solve time."""
         pars_init = {"SP": np.array([0.0]), "Q_gain": np.array([1.0])}
         nlp = Nlp(sym_type="MX")
-        mpc = Mpc(nlp, prediction_horizon=5, tuning_parameters=pars_init,
-                  n_context=1, shooting="multi", neural=False)
+        mpc = Mpc(
+            nlp,
+            prediction_horizon=5,
+            tuning_parameters=pars_init,
+            n_context=1,
+            shooting="multi",
+            neural=False,
+        )
 
         x, _ = mpc.state("x", 1, bound_initial=False)
         u, u_exp, _ = mpc.action("u", 1, lb=-1.0, ub=1.0)
@@ -1449,7 +1777,9 @@ class TestSolveMpcEdgeCases:
         nlp.init_solver(ipopt_opts)
 
         u_opt = mpc.solve_mpc(
-            state=np.array([5.0]), state_indices=[0], setpoint=np.array([0.0]),
+            state=np.array([5.0]),
+            state_indices=[0],
+            setpoint=np.array([0.0]),
             dynamic_pars={"Q_gain": np.array([10.0])},
         )
         assert -1.0 - 1e-6 <= float(u_opt) <= 1.0 + 1e-6

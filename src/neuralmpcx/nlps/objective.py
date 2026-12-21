@@ -1,5 +1,4 @@
-from functools import partial
-from typing import Any, Literal, Optional, TypeVar
+from typing import Any, Literal, Optional, TypeVar, Union
 
 import casadi as cs
 import numpy as np
@@ -7,20 +6,59 @@ import numpy.typing as npt
 from joblib import Memory
 from joblib.memory import MemorizedFunc
 
-from ..core.solutions import Solution, subsevalf
+from ..core.solutions import Solution
 from .constraints import HasConstraints
 
 SymType = TypeVar("SymType", cs.SX, cs.MX)
 
 
 def _solve_and_get_stats(
-    solver: MemorizedFunc, kwargs: dict[str, npt.ArrayLike]
+    solver: Union[cs.Function, MemorizedFunc], kwargs: dict[str, npt.ArrayLike]
 ) -> dict[str, Any]:
     """Internal utility to simultaneously run the solver and get its stats."""
     sol: dict[str, Any] = solver(**kwargs)
     sol["p"] = kwargs["p"]  # add to solution the parameters for which it was computed
-    sol["stats"] = solver.func.stats()  # add to solution the solver stats
+    raw = solver.func if isinstance(solver, MemorizedFunc) else solver
+    sol["stats"] = raw.stats()  # attach the solver stats
     return sol
+
+
+def _pack_flat(
+    mapping: dict[str, npt.ArrayLike],
+    slices: list[tuple[str, int, int, int, int]],
+    total_size: int,
+    *,
+    empty_shape: tuple[int, int] = (0, 1),
+    default_zero: bool = False,
+) -> cs.DM:
+    """Pack a dict of parameter/variable values into a flat column DM in Fortran order."""
+    if total_size == 0:
+        return cs.DM(*empty_shape)
+    buf = (
+        np.zeros(total_size, dtype=float)
+        if default_zero
+        else np.empty(total_size, dtype=float)
+    )
+    for name, start, end, r, c in slices:
+        if name not in mapping or start == end:
+            continue
+        val = mapping[name]
+        if isinstance(val, (int, float, np.number)):
+            buf[start:end] = float(val)
+            continue
+        arr = val.full() if isinstance(val, cs.DM) else np.asarray(val, dtype=float)
+        if arr.ndim == 0 or (arr.size == 1 and arr.ndim <= 2):
+            buf[start:end] = float(arr.reshape(()))
+        elif arr.ndim == 1 and c == 1 and arr.shape[0] == r:
+            buf[start:end] = arr
+        elif arr.ndim == 2 and arr.shape == (r, c):
+            buf[start:end] = arr[:, 0] if c == 1 else arr.ravel(order="F")
+        else:
+            raise ValueError(
+                f"Incompatible shape {arr.shape} for '{name}'; "
+                f"expected {(r, c)} or scalar."
+            )
+    return cs.DM(buf)
 
 
 class HasObjective(HasConstraints[SymType]):
@@ -53,16 +91,25 @@ class HasObjective(HasConstraints[SymType]):
         self,
         sym_type: Literal["SX", "MX"] = "SX",
         remove_redundant_x_bounds: bool = True,
-        cache: Memory = None,
+        cache: Optional[Memory] = None,
         name: Optional[str] = None,
     ) -> None:
         super().__init__(sym_type, remove_redundant_x_bounds)
         self.name = name
         self._f: Optional[SymType] = None
-        self._solver: Optional[MemorizedFunc] = None
+        self._solver: Optional[Union[cs.Function, MemorizedFunc]] = None
+        self._solver_type: str = "ipopt"
+        self._problem_type: Literal["auto", "nlp", "conic"] = "auto"
         self._solver_opts: dict[str, Any] = {}
-        self._cache = cache if cache is not None else Memory(None)
+        self._cache: Optional[Memory] = cache
         self._failures = 0
+        self._par_slices: list[tuple[str, int, int, int, int]] = []
+        self._var_slices: list[tuple[str, int, int, int, int]] = []
+        self._dual_slices: list[
+            tuple[str, Literal["lb", "ub", "g", "h"], int, int, int, int]
+        ] = []
+        self._lbg: npt.NDArray[np.floating] = np.empty(0, dtype=float)
+        self._all_vars_sym: Optional[SymType] = None
 
     @property
     def f(self) -> Optional[SymType]:
@@ -74,7 +121,13 @@ class HasObjective(HasConstraints[SymType]):
     def solver(self) -> Optional[cs.Function]:
         """Gets the NLP optimization solver. Can be ``None``, if the solver is not set
         with method :meth:`init_solver`."""
-        return self._solver.func if self._solver is not None else None
+        if self._solver is None:
+            return None
+        return (
+            self._solver.func
+            if isinstance(self._solver, MemorizedFunc)
+            else self._solver
+        )
 
     @property
     def solver_opts(self) -> dict[str, Any]:
@@ -131,15 +184,68 @@ class HasObjective(HasConstraints[SymType]):
         con = cs.vertcat(self._g, self._h)
         problem = {"x": self._x, "p": self._p, "g": con, "f": self._f}
         solver_func = func(f"solver_{solver}_{self.name}", solver, problem, opts)
-        self._solver = self._cache.cache(solver_func)
+        if self._cache is not None and self._cache.location is not None:
+            self._solver = self._cache.cache(solver_func)
+        else:
+            self._solver = solver_func
         self._solver_type = solver
+        self._problem_type = type
         self._solver_opts = opts
+        self._build_layout()
+
+    def _build_layout(self) -> None:
+        """Precompute parameter, variable and dual slices and static solver vectors."""
+        par_slices: list[tuple[str, int, int, int, int]] = []
+        offset = 0
+        for name, par in self._pars.items():
+            r, c = par.shape
+            size = r * c
+            par_slices.append((name, offset, offset + size, r, c))
+            offset += size
+        self._par_slices = par_slices
+
+        var_slices: list[tuple[str, int, int, int, int]] = []
+        offset = 0
+        for name, var in self._vars.items():
+            r, c = var.shape
+            size = r * c
+            var_slices.append((name, offset, offset + size, r, c))
+            offset += size
+        self._var_slices = var_slices
+
+        dual_slices: list[
+            tuple[str, Literal["lb", "ub", "g", "h"], int, int, int, int]
+        ] = []
+        off_lb = off_ub = off_g = off_h = 0
+        for name, var in self._dual_vars.items():
+            r, c = var.shape
+            size = r * c
+            if name.startswith("lam_lb"):
+                dual_slices.append((name, "lb", off_lb, off_lb + size, r, c))
+                off_lb += size
+            elif name.startswith("lam_ub"):
+                dual_slices.append((name, "ub", off_ub, off_ub + size, r, c))
+                off_ub += size
+            elif name.startswith("lam_g"):
+                dual_slices.append((name, "g", off_g, off_g + size, r, c))
+                off_g += size
+            elif name.startswith("lam_h"):
+                dual_slices.append((name, "h", off_h, off_h + size, r, c))
+                off_h += size
+            else:
+                raise RuntimeError(f"unknown dual variable type {name}")
+        self._dual_slices = dual_slices
+
+        self._lbg = np.concatenate((np.zeros(self.ng), np.full(self.nh, -np.inf)))
+        self._all_vars_sym = cs.vertcat(
+            self._x, self._lam_g, self._lam_h, self._lam_lbx, self._lam_ubx, self._p
+        )
 
     def refresh_solver(self) -> None:
         """Refresh and resets the internal solver function (with the same options, if
         previously set)."""
         if self._solver is not None:
-            self.init_solver(self._solver_opts, self._solver_type)
+            self.init_solver(self._solver_opts, self._solver_type, self._problem_type)
 
     def minimize(self, objective: SymType) -> None:
         """Sets the objective function to be minimized.
@@ -175,10 +281,17 @@ class HasObjective(HasConstraints[SymType]):
         self.refresh_solver()
         return out
 
+    def remove_variable_bounds(self, *args, **kwargs) -> None:
+        super().remove_variable_bounds(*args, **kwargs)
+        if self._solver is not None:
+            self._build_layout()
+
     def solve(
         self,
         pars: Optional[dict[str, npt.ArrayLike]] = None,
         vals0: Optional[dict[str, npt.ArrayLike]] = None,
+        lam_x0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
+        lam_g0: Optional[Union[npt.ArrayLike, cs.DM]] = None,
     ) -> Solution[SymType]:
         """Solves the NLP optimization problem.
 
@@ -192,6 +305,10 @@ class HasObjective(HasConstraints[SymType]):
             Dictionary or structure containing, for each variable in the NLP scheme, the
             corresponding initial guess. By default, initial guesses are not passed to
             the solver.
+        lam_x0 : array_like or casadi.DM, optional
+            Initial guess for the variable-bound multipliers ``lam_x``.
+        lam_g0 : array_like or casadi.DM, optional
+            Initial guess for the constraint multipliers ``lam_g``.
 
         Returns
         -------
@@ -206,16 +323,17 @@ class HasObjective(HasConstraints[SymType]):
         """
         if self._solver is None:
             raise RuntimeError("Solver uninitialized.")
-        kwargs = self._process_pars_and_vals0(
-            {
-                "lbx": self._lbx.data,
-                "ubx": self._ubx.data,
-                "lbg": np.concatenate((np.zeros(self.ng), np.full(self.nh, -np.inf))),
-                "ubg": 0,
-            },
-            pars,
-            vals0,
-        )
+        base_kwargs: dict[str, Any] = {
+            "lbx": self._lbx.data,
+            "ubx": self._ubx.data,
+            "lbg": self._lbg,
+            "ubg": 0,
+        }
+        if lam_x0 is not None:
+            base_kwargs["lam_x0"] = lam_x0
+        if lam_g0 is not None:
+            base_kwargs["lam_g0"] = lam_g0
+        kwargs = self._process_pars_and_vals0(base_kwargs, pars, vals0)
         sol_with_stats = _solve_and_get_stats(self._solver, kwargs)
         solution = self._process_solver_sol(sol_with_stats)
         self._failures += not solution.success
@@ -236,46 +354,88 @@ class HasObjective(HasConstraints[SymType]):
                 + ", ".join(parsdiff)
                 + "."
             )
-        kwargs["p"] = subsevalf(self._p, self._pars, pars)
+        kwargs["p"] = _pack_flat(
+            pars,
+            self._par_slices,
+            self.np,
+            empty_shape=self._p.shape,
+            default_zero=False,
+        )
         if vals0 is not None:
-            if vals0diff := self._vars.keys() - vals0.keys():
-                vals0.update(dict.fromkeys(vals0diff, 0))  # type: ignore[has-type]
-            kwargs["x0"] = subsevalf(self._x, self._vars, vals0)
+            kwargs["x0"] = _pack_flat(
+                vals0,
+                self._var_slices,
+                self.nx,
+                empty_shape=self._x.shape,
+                default_zero=True,
+            )
         return kwargs
 
     def _process_solver_sol(self, sol: dict[str, Any]) -> Solution:
         """Internal utility to convert the solver sol dict to a :class:`Solution`
         instance."""
-        # objective
         f = float(sol["f"])
+        sol_x = sol["x"]
+        sol_p = sol["p"]
+        sol_lam_x = sol["lam_x"]
+        sol_lam_g = sol["lam_g"]
 
-        # primal variables and values
-        vars = self.variables
-        vals = {name: subsevalf(var, self._x, sol["x"]) for name, var in vars.items()}
+        vars = self.variables.copy()
+        vals = {
+            name: (
+                cs.DM(r, c)
+                if start == end
+                else (
+                    sol_x[start:end] if c == 1 else cs.reshape(sol_x[start:end], r, c)
+                )
+            )
+            for name, start, end, r, c in self._var_slices
+        }
 
-        # dual variables and values
-        lam_lbx = -cs.fmin(sol["lam_x"], 0)[self.nonmasked_lbx_idx, :]
-        lam_ubx = cs.fmax(sol["lam_x"], 0)[self.nonmasked_ubx_idx, :]
-        lam_g = sol["lam_g"][: self.ng, :]
-        lam_h = sol["lam_g"][self.ng :, :]
-        dual_vars = self.dual_variables
-        dual_vals = {}
-        for n, var in dual_vars.items():
-            if n.startswith("lam_lb"):
-                dual_vals[n] = subsevalf(var, self._lam_lbx, lam_lbx)
-            elif n.startswith("lam_ub"):
-                dual_vals[n] = subsevalf(var, self._lam_ubx, lam_ubx)
-            elif n.startswith("lam_g"):
-                dual_vals[n] = subsevalf(var, self._lam_g, lam_g)
-            elif n.startswith("lam_h"):
-                dual_vals[n] = subsevalf(var, self._lam_h, lam_h)
-            else:
-                raise RuntimeError(f"unknown dual variable type {n}")
+        dual_vars = self.dual_variables.copy()
+        dual_slices = tuple(self._dual_slices)
+        ng = self.ng
+        lbx_idx = self.nonmasked_lbx_idx
+        ubx_idx = self.nonmasked_ubx_idx
+        all_vars_sym = self._all_vars_sym
+        split_cache: Optional[tuple[cs.DM, cs.DM, cs.DM, cs.DM]] = None
 
-        # get_value function
-        old = cs.vertcat(
-            self._x, self._lam_g, self._lam_h, self._lam_lbx, self._lam_ubx, self._p
+        def _get_split_duals() -> tuple[cs.DM, cs.DM, cs.DM, cs.DM]:
+            nonlocal split_cache
+            if split_cache is None:
+                lam_lbx = -cs.fmin(sol_lam_x, 0)[lbx_idx, :]
+                lam_ubx = cs.fmax(sol_lam_x, 0)[ubx_idx, :]
+                lam_g = sol_lam_g[:ng, :]
+                lam_h = sol_lam_g[ng:, :]
+                split_cache = (lam_lbx, lam_ubx, lam_g, lam_h)
+            return split_cache
+
+        def _build_dual_vals() -> dict[str, cs.DM]:
+            lam_lbx, lam_ubx, lam_g, lam_h = _get_split_duals()
+            vecs = {"lb": lam_lbx, "ub": lam_ubx, "g": lam_g, "h": lam_h}
+            out: dict[str, cs.DM] = {}
+            for name, group, start, end, r, c in dual_slices:
+                if start == end:
+                    out[name] = cs.DM(r, c)
+                else:
+                    seg = vecs[group][start:end]
+                    out[name] = seg if c == 1 else cs.reshape(seg, r, c)
+            return out
+
+        def _build_all_vals() -> cs.DM:
+            lam_lbx, lam_ubx, lam_g, lam_h = _get_split_duals()
+            return cs.vertcat(sol_x, lam_g, lam_h, lam_lbx, lam_ubx, sol_p)
+
+        return Solution(
+            f,
+            vars,
+            vals,
+            dual_vars,
+            _build_dual_vals,
+            sol["stats"],
+            None,
+            lam_x=sol_lam_x,
+            lam_g=sol_lam_g,
+            _all_vars=all_vars_sym,
+            _all_vals=_build_all_vals,
         )
-        new = cs.vertcat(sol["x"], lam_g, lam_h, lam_lbx, lam_ubx, sol["p"])
-        get_value = partial(subsevalf, old=old, new=new)
-        return Solution(f, vars, vals, dual_vars, dual_vals, sol["stats"], get_value)

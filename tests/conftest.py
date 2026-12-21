@@ -40,7 +40,13 @@ def ipopt_opts():
 @pytest.fixture(scope="session")
 def cts_model_path():
     """Path to smallest CTS LSTM model (hidden_size=8)."""
-    p = PROJECT_ROOT / "examples" / "Cascaded_Two_Tank_System" / "models" / "cts-lstm-batched-8.pt"
+    p = (
+        PROJECT_ROOT
+        / "examples"
+        / "Cascaded_Two_Tank_System"
+        / "models"
+        / "cts-lstm-batched-8.pt"
+    )
     if not p.exists():
         pytest.skip(f"CTS model not found at {p}")
     return p

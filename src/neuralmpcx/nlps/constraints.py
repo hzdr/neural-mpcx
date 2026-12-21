@@ -387,19 +387,13 @@ class HasConstraints(HasVariables[SymType]):
             self._ubx[idx_] = +np.inf
 
         if self._remove_redundant_x_bounds:
-            # update masks
-            lbx_mask = np.ma.getmaskarray(self._lbx)
-            ubx_mask = np.ma.getmaskarray(self._ubx)
-            lbx_mask[idx_] = ubx_mask[idx_] = True
-            self._lbx.mask = lbx_mask
-            self._ubx.mask = ubx_mask
-
-            # remove obsolete multipliers
+            # Keep the opposite bound and its multiplier aligned on one-sided removal.
             directions = ("lb", "ub") if direction == "both" else (direction,)
             for lb_or_ub in directions:
                 name_lam = f"lam_{lb_or_ub}_{name}"
-                bounds = getattr(self, f"_{lb_or_ub}x")[offset : offset + size]
-                mask = np.ma.getmaskarray(bounds)
+                bounds = getattr(self, f"_{lb_or_ub}x")
+                bounds[idx_] = np.ma.masked
+                mask = np.ma.getmaskarray(bounds[offset : offset + size])
                 new_lam = self._sym_type.sym(name_lam, (~mask).sum())
 
                 # replace in dict and re-create vector of lbx/ubx multipliers
